@@ -187,11 +187,12 @@ def last_night() -> dict | None:
     noon = time.localtime(r["ts"] - 43200)
     start = time.mktime((noon.tm_year, noon.tm_mon, noon.tm_mday, 12, 0, 0, 0, 0, -1))
     q = lambda sql: db.one(sql + " AND ts>=? AND ts<?", (start, start + DAY))["n"] or 0  # noqa: E731
-    return {"day": start, "finished": db.one("SELECT count(*) n FROM file WHERE state='done' AND visited>=? AND visited<?", (start, start + DAY))["n"],
+    out = {"day": start, "finished": db.one("SELECT count(*) n FROM file WHERE state='done' AND visited>=? AND visited<?", (start, start + DAY))["n"],
             "rewritten": q("SELECT count(*) n FROM event WHERE program='mkvmerge' AND level='success'"),
             "saved": q("SELECT sum(json_extract(detail,'$.saved')) n FROM event WHERE program='mkvmerge' AND level='success'"),
             "subtitles": q("SELECT count(*) n FROM event WHERE program='curatorr' AND level='success' AND text LIKE '% subtitle %'"),
             "errors": q("SELECT count(*) n FROM event WHERE level='error'")}
+    return out if any(v for k, v in out.items() if k != "day") else None
 
 
 def recheck():
@@ -236,7 +237,7 @@ def watch_downloads():
             v = Visit(f["id"])
             if v.path and os.path.exists(v.path):
                 v.secure_sidecars()
-            arr.call("DELETE", f"/api/v3/{'moviefile' if f['kind'] == 'movie' else 'episodefile'}/{f['arr_file_id']}")
+            replace.remove(arr, f["kind"], f["arr_id"], ids, f["arr_file_id"])
             db.log(arr.name, f"{d['release']} is downloaded, the old file made room for it", "success", file=f)
             continue
         if not rows and time.time() - d["ts"] > DAY:

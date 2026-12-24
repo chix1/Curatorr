@@ -60,6 +60,11 @@ class Visit:
         """kind and size: for adding up what the whole library would get."""
         self.plan.append({"what": what, "why": why, **({"kind": kind} if kind else {}), **({"size": size} if size else {})})
 
+    def weight(self, index) -> int:
+        """Bytes a track takes. Files that don't say are counted by their bitrate."""
+        t = next(t for t in self.f["audio"] + self.f["subtitles"] if t["index"] == index)
+        return t["bytes"] or int((t["bitrate"] or 0) * self.f["duration"] / 8)
+
     def ok(self, key) -> bool:
         return key in self.memo.get("accepted", [])
 
@@ -804,10 +809,10 @@ class Visit:
             if "container" in plan["todo"]:
                 self.will("Change the container to MKV", self.f["container"], "Changed to MKV")
             for d in self.audio["drop"] if "audio" in plan["todo"] else []:
-                self.will(f"Remove audio: {d['why']}", "", "Other sound tracks removed", d["bytes"] or 0)
+                self.will(f"Remove audio: {d['why']}", "", "Other sound tracks removed", self.weight(d["index"]))
         if self.f["subtitles"] and self.s["remove_embedded"]:
             self.will(f"Remove {len(self.f['subtitles'])} subtitle tracks inside the file", "when both languages are approved",
-                      "Subtitles taken out of the file", sum(t["bytes"] or 0 for t in self.f["subtitles"]))
+                      "Subtitles taken out of the file", sum(self.weight(t["index"]) for t in self.f["subtitles"]))
         for x in meta["fixes"] + self.audio["fixes"]:
             if x["how"] not in ("cut-only", "stream-later") or plan:
                 self.will(f"Set {x['field']}: {x['want']}", f"now: {x['now'] or 'missing'}",

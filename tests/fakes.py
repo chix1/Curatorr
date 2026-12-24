@@ -23,7 +23,7 @@ class World:
         self.history, self.plex_db, self.next, self.playing, self.muxarr_clears_title = [], {}, 1000, [], False
         self.profile_min = 70
         self.queue, self.grabbed = [], []
-        self.renames, self.bz_history, self.renaming = {}, [], True
+        self.renames, self.bz_history, self.renaming, self.bz_general, self.hooks = {}, [], True, {}, []
 
     def add_movie(self, id_, name, year, path, lang="English", tmdb=None, runtime=20, added="2020-01-01T00:00:00Z", **file):
         self.movies[id_] = {
@@ -112,6 +112,10 @@ def serve(world, port=0):
                 return w.movies[int(x[1])]
             if p in ("/api/v3/tag", "/api/v3/rootfolder"):
                 return []
+            if p == "/api/v3/notification":
+                return w.hooks
+            if p == "/api/v3/config/mediamanagement":
+                return {"recycleBin": "/recycle"}
             if p == "/api/v3/qualityprofile":
                 return [{"id": 1, "name": "x", "language": {"id": 1, "name": "English"}}]
             if p == "/api/v3/movie/editor":
@@ -129,6 +133,7 @@ def serve(world, port=0):
             if x := re.fullmatch(r"/api/v3/moviefile/(\d+)", p):
                 mv = next(v for v in w.movies.values() if v.get("movieFile", {}).get("id") == int(x[1]))
                 f = mv.pop("movieFile")
+                mv["monitored"] = False         # as when "unmonitor deleted movies" is on
                 w.deleted.append(f["path"])
                 for s in sidecars.find(f["path"]):
                     os.remove(s["path"])
@@ -177,18 +182,43 @@ def serve(world, port=0):
                 return w.series[int(x[1])]
             if p == "/api/v3/episodefile":
                 return [{"id": e["id"], "path": e["path"], "size": e["size"], "seasonNumber": 1, "dateAdded": "2020-01-01T00:00:00Z", "releaseGroup": "G",
-                         "languages": [{"name": "English"}], "quality": {"quality": {"name": "x"}}} for e in w.episodes[int(q["seriesId"])]]
+                         "languages": [{"name": "English"}], "quality": {"quality": {"name": "x"}}} for e in w.episodes[int(q["seriesId"])] if not e.get("gone")]
+            if x := re.fullmatch(r"/api/v3/episodefile/(\d+)", p):
+                e = next(e for es in w.episodes.values() for e in es if e["id"] == int(x[1]))
+                e.update(gone=True, monitored=False)
+                w.deleted.append(e["path"])
+                os.remove(e["path"])
+                return {}
+            if p == "/api/v3/episode/monitor":
+                for es in w.episodes.values():
+                    for e in es:
+                        if e["id"] in b["episodeIds"]:
+                            e["monitored"] = b["monitored"]
+                return {}
+            if p == "/api/v3/release":
+                return w.releases
+            if p == "/api/v3/history":
+                return {"records": w.history}
+            if x := re.fullmatch(r"/api/v3/history/failed/(\d+)", p):
+                w.failed.append(int(x[1]))
+                return {}
             if p == "/api/v3/episode":
-                return [{"id": e["id"], "episodeFileId": e["id"], "episodeNumber": e["n"], "seasonNumber": 1, "title": f"Part {e['n']}", "monitored": True,
+                return [{"id": e["id"], "episodeFileId": e["id"], "episodeNumber": e["n"], "seasonNumber": 1, "title": f"Part {e['n']}", "monitored": e.get("monitored", True),
                          "runtime": 20} for e in w.episodes[int(q["seriesId"])]]
             if p == "/api/v3/queue":
                 return {"records": []}
+            if p == "/api/v3/command" and m == "GET":
+                return []
             if p == "/api/v3/command":
                 w.searches.append(b)
                 for es in w.episodes.values():
                     for e in es:
-                        e["size"] = os.path.getsize(e["path"])
+                        e["size"] = 0 if e.get("gone") else os.path.getsize(e["path"])
                 return {"id": 1, "status": "completed", "name": b["name"]}
+            if p == "/api/v3/notification":
+                return w.hooks
+            if p == "/api/v3/config/mediamanagement":
+                return {"recycleBin": ""}
             if p == "/api/v3/config/naming":
                 return {"renameEpisodes": True}
             if p == "/api/v3/rename":
@@ -200,7 +230,11 @@ def serve(world, port=0):
             if p == "/api/system/status":
                 return {"data": {"bazarr_version": "fake"}}
             if p == "/api/system/settings":
-                return {"general": {"minimum_score_movie": w.profile_min, "minimum_score": 90}}
+                return {"general": {"minimum_score_movie": w.profile_min, "minimum_score": 90, "enabled_providers": ["embeddedsubtitles"], **w.bz_general}}
+            if p == "/api/system/languages/profiles":
+                return [{"profileId": 1, "items": [{"language": "sv", "forced": "False"}, {"language": "en", "forced": "False"}]}]
+            if p == "/api/series" and m == "GET":
+                return {"data": [{"sonarrSeriesId": i, "profileId": 1} for i in w.series]}
             if p == "/api/system/jobs":
                 return {"data": []}
             if p == "/api/movies" and m == "GET":

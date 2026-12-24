@@ -182,6 +182,7 @@ def test_broken_file_is_replaced_by_radarrs_rules(world, go):
     world.history = [{"id": 8, "eventType": "downloadFolderImported", "downloadId": "H"}, {"id": 7, "eventType": "grabbed", "downloadId": "H"}]
     r = go()["Alpha"]
     assert world.deleted and world.failed == [7] and world.searches[0]["name"] == "MoviesSearch", r["reason"]
+    assert world.movies[1]["monitored"], "still monitored, or Radarr would never upgrade it again"
     assert "Alpha (2001).sv.srt" in {x["note"] for x in db.q("SELECT note FROM vault")}
 
 
@@ -449,7 +450,22 @@ def test_a_poor_file_stays_until_the_other_one_is_here(world, go):
     assert p.exists()
     world.queue[0].update(status="completed", trackedDownloadState="importBlocked")
     loop.watch_downloads()
-    assert not p.exists() and world.deleted and db.get("swaps_due") == []
+    assert not p.exists() and world.deleted and db.get("swaps_due") == [] and world.movies[1]["monitored"]
+
+
+def test_a_broken_episode_is_replaced_and_still_monitored(world, go):
+    ps = []
+    for n in (1, 2):
+        ps.append(make.film(world.root / "Show" / "Season 01" / f"Show S01E0{n}.mkv", subs=[("eng", "", EN), ("swe", "", SV)]))
+    data = ps[1].read_bytes()
+    ps[1].write_bytes(data[:len(data) // 2])
+    world.add_series(1, "Show", ps)
+    world.releases = [{"title": "Show.S01E02.WEB-X", "rejections": []}]
+    world.history = [{"id": 8, "eventType": "downloadFolderImported", "downloadId": "H"}, {"id": 7, "eventType": "grabbed", "downloadId": "H"}]
+    go()
+    assert world.deleted == [str(ps[1])] and world.failed == [7] and ps[0].exists()
+    assert {"name": "EpisodeSearch", "episodeIds": [102]} in world.searches
+    assert world.episodes[1][1]["monitored"], "still monitored"
 
 
 def test_stop_doesnt_start_the_same_file_again(world, go, monkeypatch):

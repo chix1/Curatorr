@@ -26,6 +26,22 @@ def plain(x):
     return re.sub(r"\W+", "", re.sub(r"\.(mkv|mp4|avi|m4v)$", "", x or "", flags=re.I)).lower()
 
 
+def remove(arr, kind, arr_id, episode_ids, arr_file_id):
+    """Delete a file through Radarr/Sonarr. They may be set to stop monitoring what is deleted, and then nothing new would
+    be fetched, now or later. What was monitored stays monitored."""
+    if kind == "movie":
+        watched = arr.movie(arr_id).get("monitored")
+        arr.call("DELETE", f"/api/v3/moviefile/{arr_file_id}")
+        if watched and not arr.movie(arr_id).get("monitored"):
+            arr.call("PUT", "/api/v3/movie/editor", json={"movieIds": [arr_id], "monitored": True})
+        return
+    eps = lambda: {e["id"] for e in arr.get("/api/v3/episode", seriesId=arr_id) if e["id"] in episode_ids and e.get("monitored")}  # noqa: E731
+    watched = eps()
+    arr.call("DELETE", f"/api/v3/episodefile/{arr_file_id}")
+    if lost := sorted(watched - eps()):
+        arr.call("PUT", "/api/v3/episode/monitor", json={"episodeIds": lost, "monitored": True})
+
+
 def start(file_id, why, automatic=False, step=lambda *a: None):
     f = db.one("SELECT * FROM file WHERE id=?", (file_id,))
     t = db.one("SELECT * FROM title WHERE id=?", (f["title_id"],))
@@ -67,7 +83,7 @@ def start(file_id, why, automatic=False, step=lambda *a: None):
     imported = next((h for h in history if h["eventType"] == "downloadFolderImported"), None)
     grabbed = next((h for h in history if h["eventType"] == "grabbed" and imported and h.get("downloadId")
                     and h["downloadId"] == imported.get("downloadId")), None)
-    arr.call("DELETE", f"/api/v3/{'moviefile' if movie else 'episodefile'}/{f['arr_file_id']}")
+    remove(arr, t["kind"], t["arr_id"], eps, f["arr_file_id"])
     log.append({"ts": time.time(), "title_id": t["id"], "season": f["season"], "episodes": f["episodes"], "why": why, "release": scene,
                 "automatic": automatic, "name": t["name"]})
     db.put("replacements", log[-200:])

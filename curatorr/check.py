@@ -37,7 +37,9 @@ def files(add):
             folder = os.path.dirname(folder)
         add(os.access(folder, os.W_OK), f"The {words} can be written to", "Set the media folder to read/write, and PUID/PGID to the owner of the files")
         free = shutil.disk_usage(folder).free
-        add(free > 100e9, f"{free / 1e9:,.0f} GB free where the {words} are", "A file needs room for its new copy while it is rewritten")
+        big = db.one("SELECT max(f.size) n FROM file f JOIN title t ON t.id=f.title_id WHERE t.kind=?", (kind,))["n"] or 0
+        add(free > big * 2 + 2e9, f"{free / 1e9:,.0f} GB free where the {words} are, and the biggest file is {big / 1e9:,.0f} GB",
+            "A file needs room for its new copy while it is rewritten")
     if db.one("SELECT 1 FROM file"):
         n = db.one("SELECT count(*) n FROM file WHERE disk IS NOT NULL")["n"]
         if n:

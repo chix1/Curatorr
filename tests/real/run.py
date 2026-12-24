@@ -145,6 +145,7 @@ def torrents(folder):
     first = until("Radarr downloaded the first release", lambda: has("ONE"), 300)
     offer(folder, "TWO")
     until("Curatorr found it broken, and Radarr got the second", lambda: has("TWO"), 400)
+    assert arr(7878, "GET", f"movie/{m['id']}")["monitored"], "Radarr stopped monitoring the film when the bad file went"
     blocked = [b["sourceTitle"] for b in arr(7878, "GET", "blocklist", params={"pageSize": 50})["records"]]
     assert any(b.endswith("ONE") for b in blocked), blocked
     two = folder / f"{FRIDAY}TWO.mkv"
@@ -166,7 +167,7 @@ def torrents(folder):
     assert two.exists() and two.read_bytes() == before
     texts = [e["text"] for e in cur("events?q=His Girl")["rows"]]
     assert any("made room for it" in x for x in texts), texts
-    assert first["id"] != has("THREE")["id"]
+    assert first["id"] != has("THREE")["id"] and arr(7878, "GET", f"movie/{m['id']}")["monitored"]
 
 
 def plex():
