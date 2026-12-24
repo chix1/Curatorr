@@ -189,7 +189,8 @@ def plex():
     wrong = until("Plex knows another film with the same name", lambda: next((x for x in find()["MediaContainer"].get("SearchResult", []) if x.get("year") == 1990), None), 180)
     http.put(f"{url}/library/metadata/{key}/match", headers=h, params={"guid": wrong["guid"], "name": wrong["name"], "year": 1990})
     until("Plex has the wrong film", lambda: get().get("year") == 1990 and get().get("Guid"), 120)
-    cur("connection/plex", {"url": "http://plex:32400", "key": "x"})
+    token = sh("docker", "exec", "plex", "cat", "/config/Library/Application Support/Plex Media Server/.LocalAdminToken").strip()    # this throwaway server's own
+    cur("connection/plex", {"url": "http://plex:32400", "key": token})
     cur("do/sync", {})
     cur("do/match", {})
     until("Curatorr gave Plex the right one", lambda: get().get("year") == 1968 and {"id": "tmdb://10331"} in get()["Guid"], 300)
