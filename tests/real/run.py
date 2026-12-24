@@ -185,8 +185,8 @@ def plex():
     night = until("Plex scanned the films", lambda: next((i for i in items() if "Living Dead" in i["title"]), None), 240)
     key = night["ratingKey"]
     get = lambda: http.get(f"{url}/library/metadata/{key}", headers=h, params={"includeGuids": 1}).json()["MediaContainer"]["Metadata"][0]  # noqa: E731
-    wrong = next(x for x in http.get(f"{url}/library/metadata/{key}/matches", headers=h, params={"manual": 1, "title": "Night of the Living Dead", "year": 1990}).json()
-                 ["MediaContainer"]["SearchResult"] if x.get("year") == 1990)
+    find = lambda: http.get(f"{url}/library/metadata/{key}/matches", headers=h, params={"manual": 1, "title": "Night of the Living Dead", "year": 1990}).json()  # noqa: E731
+    wrong = until("Plex knows another film with the same name", lambda: next((x for x in find()["MediaContainer"].get("SearchResult", []) if x.get("year") == 1990), None), 180)
     http.put(f"{url}/library/metadata/{key}/match", headers=h, params={"guid": wrong["guid"], "name": wrong["name"], "year": 1990})
     until("Plex has the wrong film", lambda: get().get("year") == 1990 and get().get("Guid"), 120)
     cur("connection/plex", {"url": "http://plex:32400", "key": "x"})
@@ -323,8 +323,8 @@ def main():
     for c in cur("check"):
         print("     check", {True: "ok", False: "NO", None: "--"}[c["ok"]], c["where"].ljust(8), c["what"], ("→ " + c["fix"]) if c["fix"] else "")
     print("     status", cur("status"))
-    torrents(folder)
     plex()
+    torrents(folder)
     print("\nEverything is as it should be.")
 
 
