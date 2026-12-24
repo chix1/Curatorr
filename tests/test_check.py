@@ -17,12 +17,12 @@ def test_wrong_settings_elsewhere_are_told(world, go):
     go()
     say = {c["what"]: c for c in check.run()}
     assert say["Has no subtitle sites"]["ok"] is False
-    assert say["1 of 1 films don't have that profile, so nothing is looked for"]["fix"]
-    assert say["Tells Curatorr about new files"]["ok"] is False and say["Saves subtitles next to the film"]["ok"]
+    assert say["1 of 1 films have no profile with Swedish and English, so nothing is looked for"]["fix"]
+    assert say["Doesn't tell Curatorr about new files"]["ok"] is False and say["Saves subtitles next to the film"]["ok"]
     world.bz_general = {"subfolder": "absolute", "single_language": True, "enabled_providers": ["a", "b"]}
     world.hooks = [{"id": 1, "name": "Curatorr"}]
     say = {c["what"]: c["ok"] for c in check.run()}
-    assert say["Saves subtitles next to the film"] is False and say["Puts the language in the file name"] is False
+    assert say["Saves subtitles in another folder than the film"] is False and say["Leaves the language out of the file name"] is False
     assert say["Has 2 subtitle sites"] and say["Tells Curatorr about new files"]
 
 

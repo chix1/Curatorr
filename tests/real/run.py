@@ -90,7 +90,8 @@ def media():
     return m, e, en
 
 
-FRIDAY = "His.Girl.Friday.1940.720p.BluRay.x264-"
+FRIDAY = {"ONE": "His.Girl.Friday.1940.720p.BluRay.x264-ONE", "TWO": "His.Girl.Friday.1940.720p.BluRay.x264-TWO",
+          "THREE": "His.Girl.Friday.1940.720p.WEB-DL.x264-THREE"}       # a lower quality, so Radarr won't import it over TWO by itself
 
 
 def downloads():
@@ -99,19 +100,19 @@ def downloads():
     folder = LAB / "data/torrents"
     folder.mkdir(parents=True)
     for x, seed in (("ONE", 1), ("TWO", 2), ("THREE", 3)):
-        p = folder / f"{FRIDAY}{x}.mkv"
+        p = folder / f"{FRIDAY[x]}.mkv"
         make.film(p, 92, subs=[("eng", f"English {x}", make.cues(t, "en", seed=seed))])
         for b in LAB.glob("data/base-*.mkv"):
             b.unlink()
         make.video.__defaults__[-1].clear()
-    one = folder / f"{FRIDAY}ONE.mkv"
+    one = folder / f"{FRIDAY['ONE']}.mkv"
     data = one.read_bytes()
     one.write_bytes(data[:len(data) // 2])
     return folder
 
 
 def offer(folder, x):
-    lab.OFFERS.append({"title": f"{FRIDAY}{x}", "path": folder / f"{FRIDAY}{x}.mkv", "size": 4_000_000_000, "imdb": "0032599"})
+    lab.OFFERS.append({"title": FRIDAY[x], "path": folder / f"{FRIDAY[x]}.mkv", "size": 4_000_000_000, "imdb": "0032599"})
 
 
 def torrents(folder):
@@ -148,7 +149,7 @@ def torrents(folder):
     assert arr(7878, "GET", f"movie/{m['id']}")["monitored"], "Radarr stopped monitoring the film when the bad file went"
     blocked = [b["sourceTitle"] for b in arr(7878, "GET", "blocklist", params={"pageSize": 50})["records"]]
     assert any(b.endswith("ONE") for b in blocked), blocked
-    two = folder / f"{FRIDAY}TWO.mkv"
+    two = folder / f"{FRIDAY['TWO']}.mkv"
     before = two.read_bytes()
     here = LAB / "data" / Path(has("TWO")["path"]).relative_to("/data")
     assert os.stat(here).st_ino == os.stat(two).st_ino and os.stat(two).st_nlink == 2, "Radarr made a hard link"

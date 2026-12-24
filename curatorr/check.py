@@ -35,7 +35,8 @@ def files(add):
         folder = os.path.dirname(here)
         while folder != "/" and not os.path.isdir(folder):
             folder = os.path.dirname(folder)
-        add(os.access(folder, os.W_OK), f"The {words} can be written to", "Set the media folder to read/write, and PUID/PGID to the owner of the files")
+        w = os.access(folder, os.W_OK)
+        add(w, f"The {words} can be written to" if w else f"The {words} can't be written to", "Set the media folder to read/write, and PUID/PGID to the owner of the files")
         free = shutil.disk_usage(folder).free
         big = db.one("SELECT max(f.size) n FROM file f JOIN title t ON t.id=f.title_id WHERE t.kind=?", (kind,))["n"] or 0
         add(free > big * 2 + 2e9, f"{free / 1e9:,.0f} GB free where the {words} are, and the biggest file is {big / 1e9:,.0f} GB",
@@ -52,25 +53,27 @@ def bazarr(add):
         return add(False, "Isn't connected", "Without Bazarr no subtitle can be fetched, and none made from SDH")
     g = bz.get("/api/system/settings")
     general, langs = g["general"], settings.get("languages")
-    add(general.get("subfolder", "current") == "current", "Saves subtitles next to the film",
+    beside = general.get("subfolder", "current") == "current"
+    add(beside, "Saves subtitles next to the film" if beside else "Saves subtitles in another folder than the film",
         "Bazarr → Settings → Subtitles → Subtitle folder: Alongside media file")
-    add(not general.get("single_language"), "Puts the language in the file name", "Bazarr → Settings → Languages: turn off Single language")
+    single = general.get("single_language")
+    add(not single, "Puts the language in the file name" if not single else "Leaves the language out of the file name", "Bazarr → Settings → Languages: turn off Single language")
     n = len([p for p in general.get("enabled_providers") or [] if p != "embeddedsubtitles"])
     add(n > 0, f"Has {n} subtitle sites" if n else "Has no subtitle sites", "Bazarr → Settings → Providers")
     profiles = bz.get("/api/system/languages/profiles")
     good = [p for p in profiles if all(any(same(i["language"], x) and str(i.get("forced")) != "True" for i in p["items"]) for x in langs)]
     names = " and ".join(label(x) for x in langs)
-    add(bool(good), f"Has a language profile with {names}", "Bazarr → Settings → Languages → Languages profiles")
+    add(bool(good), f"Has a language profile with {names}" if good else f"Has no language profile with both {names}" if len(langs) > 1 else f"Has no profile with {names}", "Bazarr → Settings → Languages → Languages profiles")
     ids = {p["profileId"] for p in good}
     films = bz.call("GET", "/api/movies", timeout=180)["data"]
     without = [x for x in films if x.get("profileId") not in ids]
     if films and ids:
-        add(not without, f"Looks for {names} for every film" if not without else f"{len(without)} of {len(films)} films don't have that profile, so nothing is looked for",
+        add(not without, f"Looks for {names} for every film" if not without else f"{len(without)} of {len(films)} films have no profile with {names}, so nothing is looked for",
             "Bazarr → Movies → Mass edit")
     shows = bz.call("GET", "/api/series", timeout=180)["data"]
     without = [x for x in shows if x.get("profileId") not in ids]
     if shows and ids:
-        add(not without, f"Looks for {names} for every series" if not without else f"{len(without)} of {len(shows)} series don't have that profile, so nothing is looked for",
+        add(not without, f"Looks for {names} for every series" if not without else f"{len(without)} of {len(shows)} series have no profile with {names}, so nothing is looked for",
             "Bazarr → Series → Mass edit")
     t = (g.get("translator") or {}).get("translator_type", "google_translate")
     free = t == "google_translate"
@@ -82,7 +85,8 @@ def _arr(add, name, rename):
     if not a:
         return add(None, "Isn't connected")
     hook = next((n for n in a.get("/api/v3/notification") if n["name"] == "Curatorr"), None)
-    add(bool(hook), "Tells Curatorr about new files", "Press Add to Radarr and Sonarr below. Until then new files are found every six hours")
+    add(bool(hook), "Tells Curatorr about new files" if hook else "Doesn't tell Curatorr about new files",
+        "Press Add to Radarr and Sonarr above. Until then new files are found every six hours")
     if not a.get("/api/v3/config/naming").get(rename):
         add(None, "Doesn't rename files, so names may still mention sound that was removed")
     if not a.get("/api/v3/config/mediamanagement").get("recycleBin"):

@@ -24,6 +24,7 @@ What Curatorr does with a file, and what has to be true first. The code that dec
 | One folder at a time, and one disk at a time once it is known which disk a file is on (Unraid tells) | |
 | Sonarr reads a series again once, after its last episode for now | It can only read all of it |
 | A finished file is never read again, unless Radarr/Sonarr has another file or its size changed | |
+| A changed rule, year, id or name makes finished files be weighed again, from what is known about them. Only those that no longer fit are read | |
 | What is only waiting is looked up through APIs | |
 | Seeding files get one look at their link count a day | |
 
@@ -126,6 +127,7 @@ puts all three back.
    required freeleech too
 5. If something is allowed: the file is removed through Radarr/Sonarr, the release is blocked, and Radarr/Sonarr searches by its own rules
 6. If nothing is: the file stays, and is listed
+7. What was monitored stays monitored, also when Radarr/Sonarr is set to stop monitoring deleted files
 
 At most 3 a day, and the same title at most once a month.
 
@@ -141,7 +143,7 @@ original language, old codecs, sound formats you don't want, far too little data
 ## Preview
 
 Reads files and writes down what would be done. The only thing it does is to copy the subtitle files next to your films to the archive, so they
-are safe even if a file is replaced before Curatorr gets to it. Before a file has been read, the overview counts what Radarr, Sonarr and Bazarr say.
+are safe even if a file is replaced before Curatorr gets to it. The overview adds up what automatic would do with everything read so far. Before a file has been read, the overview counts what Radarr, Sonarr and Bazarr say.
 
 ## Plex
 

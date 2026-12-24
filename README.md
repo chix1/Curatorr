@@ -30,7 +30,8 @@ Give it the same media folder as Radarr and Sonarr, with write access. If the pa
 On Unraid, use [`unraid/curatorr.xml`](unraid/curatorr.xml).
 
 1. Open `http://server:8622` and connect Radarr, Sonarr, Bazarr, Muxarr and Plex
-2. Under *Connections*, press *Add to Radarr and Sonarr*, so new files are known at once
+2. Under *Connections*, press *Add to Radarr and Sonarr*, so new files are known at once.
+   The same page tells what is set up wrong in the other programs, and where to change it
 3. It starts in **preview**: it reads files and shows what it would do, and changes nothing in the library. Open a film and press *Do this one for real* to try it on that
    film alone. Turn on *Automatic* when it looks right
 
@@ -40,8 +41,6 @@ they are safe. Turn off *Clear file title* in Muxarr if you want titles inside t
 **Bazarr:** a language profile with your languages. For translation, choose a translator in Bazarr.
 
 `CURATORR_PASSWORD` puts a password on the page (any user name). Without it, anyone on your network can open it.
-
-4. *Connections* also shows whether the other programs are set up the way Curatorr needs them
 
 **Homepage:**
 
