@@ -34,7 +34,7 @@ jobs:
       - name: Together with the real Radarr, Sonarr, Bazarr and Muxarr
         run: python tests/real/run.py curatorr:test
       - if: failure()
-        run: for n in curatorr radarr sonarr bazarr muxarr; do echo "=== $n"; docker logs --tail 80 $n 2>&1; done
+        run: for n in curatorr radarr sonarr bazarr muxarr qbittorrent plex; do echo "=== $n"; docker logs --tail 60 $n 2>&1; done
   publish:
     runs-on: ubuntu-latest
     needs: [secrets, tests, image]

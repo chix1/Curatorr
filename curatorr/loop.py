@@ -179,6 +179,21 @@ def nights_left() -> int | None:
     return max(1, round(left / (sum(done) / len(done)))) if left and done else None
 
 
+def last_night() -> dict | None:
+    """What the latest working night came to, for the front page."""
+    r = db.one("SELECT max(ts) ts FROM event WHERE level='success' AND file_id IS NOT NULL")
+    if not r or not r["ts"]:
+        return None
+    noon = time.localtime(r["ts"] - 43200)
+    start = time.mktime((noon.tm_year, noon.tm_mon, noon.tm_mday, 12, 0, 0, 0, 0, -1))
+    q = lambda sql: db.one(sql + " AND ts>=? AND ts<?", (start, start + DAY))["n"] or 0  # noqa: E731
+    return {"day": start, "finished": db.one("SELECT count(*) n FROM file WHERE state='done' AND visited>=? AND visited<?", (start, start + DAY))["n"],
+            "rewritten": q("SELECT count(*) n FROM event WHERE program='mkvmerge' AND level='success'"),
+            "saved": q("SELECT sum(json_extract(detail,'$.saved')) n FROM event WHERE program='mkvmerge' AND level='success'"),
+            "subtitles": q("SELECT count(*) n FROM event WHERE program='curatorr' AND level='success' AND text LIKE '% subtitle %'"),
+            "errors": q("SELECT count(*) n FROM event WHERE level='error'")}
+
+
 def recheck():
     """After a changed rule: finished files are weighed again from what is known about them. No disk is touched."""
     s, n = settings.all_(), 0
@@ -186,6 +201,9 @@ def recheck():
         t = db.one("SELECT * FROM title WHERE id=?", (f["title_id"],))
         fx = db.js(f["facts"])
         f["episodes"], f["arr"] = db.js(f["episodes"], []), db.js(f["arr"], {})
+        now = rules.signature(t, f, s)
+        if f["rules"] == now:
+            continue            # nothing that matters has changed since it was finished, whatever it looks like
         meta = rules.metadata(fx, t, f, s)["fixes"]
         given_up = {r["field"] for r in db.q("SELECT field FROM edit WHERE file_id=? AND count>=2", (f["id"],))}
         a = rules.audio(fx, t["original_language"], f["arr"].get("languages") or [], s)
@@ -196,7 +214,7 @@ def recheck():
             db.update("file", f["id"], state="queued", reason="the rules changed", next_at=0)
             n += 1
         else:
-            db.update("file", f["id"], rules=settings.RULES_VERSION)
+            db.update("file", f["id"], rules=now)
     if n:
         db.log("curatorr", f"{n} finished files don't meet the new rules and are queued")
     db.notify("library")
@@ -277,8 +295,7 @@ def _run():
         finish_swap()
     except OSError as e:
         db.log("curatorr", f"Couldn't finish an interrupted swap: {e}", "error")
-    if db.one("SELECT 1 FROM file WHERE state='done' AND rules<? LIMIT 1", (settings.RULES_VERSION,)):
-        add("recheck")
+    add("recheck")
     while not _quit.is_set():
         try:
             busy = _round()

@@ -41,6 +41,21 @@ they are safe. Turn off *Clear file title* in Muxarr if you want titles inside t
 
 `CURATORR_PASSWORD` puts a password on the page (any user name). Without it, anyone on your network can open it.
 
+4. *Connections* also shows whether the other programs are set up the way Curatorr needs them
+
+**Homepage:**
+
+```yaml
+widget:
+  type: customapi
+  url: http://server:8622/api/status
+  mappings:
+    - {field: percent, label: Finished, format: percent}
+    - {field: needs_you, label: Needs you}
+    - {field: saved_gb, label: Saved, suffix: " GB"}
+    - {field: status, label: Now}
+```
+
 ## Undo
 
 Every subtitle that was in a file or next to it is in the archive, and *Put back* on the file's page restores it. Sound tracks that were removed

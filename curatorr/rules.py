@@ -2,10 +2,13 @@
 
 RULES.md says the same thing in words. When one changes, change the other, and tests/test_rules.py.
 """
+import hashlib
+import json
 import re
 import unicodedata
 from xml.sax.saxutils import escape
 
+from . import settings
 from .langs import label, same, three
 
 COLOUR = {
@@ -17,6 +20,13 @@ COLOUR = {
                "bt2020c": 10, "ictcp": 14},
 }
 SDR_HD, SDR_PAL, SDR_NTSC = (1, 1, 1), (5, 6, 5), (6, 6, 6)
+
+
+def signature(title, file, s) -> str:
+    """Everything outside the file that decides what it should look like. While this is the same, a finished file stays finished."""
+    what = [settings.RULES_VERSION, file_title(title, file), tag_values(title, file), title["original_language"],
+            [s[k] for k in ("languages", "remove_embedded", "audio_original_only", "to_mkv", "write_title", "write_tags", "write_colour", "colour_rewrite")]]
+    return hashlib.sha1(json.dumps(what, sort_keys=True).encode()).hexdigest()[:12]
 
 
 # ---- what a file should be called inside -------------------------------------------------------------------------

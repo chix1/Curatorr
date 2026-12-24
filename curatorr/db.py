@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS file(
   mtime_ns INTEGER, nlink INTEGER, disk TEXT, seen_size INTEGER,
   facts TEXT, plan TEXT, goal TEXT,
   state TEXT DEFAULT 'queued', reason TEXT, actions TEXT, next_at REAL DEFAULT 0, priority INTEGER DEFAULT 0,
-  rules INTEGER DEFAULT 0, tries INTEGER DEFAULT 0, visited REAL, updated REAL, ignored INTEGER DEFAULT 0,
+  rules TEXT, tries INTEGER DEFAULT 0, visited REAL, updated REAL, ignored INTEGER DEFAULT 0,
   memo TEXT DEFAULT '{}', flags TEXT, look TEXT, UNIQUE(title_id, arr_file_id));
 CREATE INDEX IF NOT EXISTS file_state ON file(state, next_at);
 CREATE TABLE IF NOT EXISTS vault(

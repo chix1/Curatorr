@@ -16,6 +16,7 @@ import httpx
 sys.path.insert(0, str(Path(__file__).parents[2]))
 from curatorr import facts, subs  # noqa: E402
 from tests import make  # noqa: E402
+from tests.real import lab  # noqa: E402
 
 LAB = Path(os.environ.get("LAB", "/tmp/lab"))
 IMAGE = sys.argv[1] if len(sys.argv) > 1 else "curatorr:test"
@@ -35,7 +36,7 @@ def up(name, image, port, config="/config", env=()):
         if subprocess.run(["docker", "pull", "-q", image], capture_output=True).returncode == 0:
             break
         time.sleep(15)
-    sh("docker", "run", "-d", "--name", name, "--network", "lab", "-p", f"{port}:{port}", "-e", f"PUID={UID}", "-e", f"PGID={GID}", "-e", "TZ=Etc/UTC",
+    sh("docker", "run", "-d", "--name", name, "--network", "lab", "--add-host", "host.docker.internal:host-gateway", "-p", f"{port}:{port}", "-e", f"PUID={UID}", "-e", f"PGID={GID}", "-e", "TZ=Etc/UTC",
        *(x for e in env for x in ("-e", e)), "-v", f"{LAB}/{name}:{config}", "-v", f"{LAB}/data:/data", image)
 
 
@@ -49,6 +50,11 @@ def until(what, fn, seconds=240):
         except Exception as e:  # noqa: BLE001
             last = e
         time.sleep(2)
+    try:
+        for e in cur("events")["rows"][:25]:
+            print("    ", e["level"][:7].ljust(8), e["program"].ljust(11), (e["name"] or "")[:14].ljust(15), e["text"], (e["detail"] or {}).get("trace", "") if e["level"] == "error" else "")
+    except Exception:  # noqa: BLE001
+        pass
     raise SystemExit(f"FAILED {what}: {last}\n" + sh("docker", "logs", "--tail", "60", "curatorr", check=False))
 
 
@@ -81,6 +87,112 @@ def media():
     return m, e, en
 
 
+FRIDAY = "His.Girl.Friday.1940.720p.BluRay.x264-"
+
+
+def downloads():
+    """Three releases of another film, as they would lie in the download folder. The first one is broken."""
+    t = make.timeline(92, seed=8)
+    folder = LAB / "data/torrents"
+    folder.mkdir(parents=True)
+    for x, seed in (("ONE", 1), ("TWO", 2), ("THREE", 3)):
+        p = folder / f"{FRIDAY}{x}.mkv"
+        make.film(p, 92, subs=[("eng", f"English {x}", make.cues(t, "en", seed=seed))])
+        for b in LAB.glob("data/base-*.mkv"):
+            b.unlink()
+        make.video.__defaults__[-1].clear()
+    one = folder / f"{FRIDAY}ONE.mkv"
+    data = one.read_bytes()
+    one.write_bytes(data[:len(data) // 2])
+    return folder
+
+
+def offer(folder, x):
+    lab.OFFERS.append({"title": f"{FRIDAY}{x}", "path": folder / f"{FRIDAY}{x}.mkv", "size": 4_000_000_000, "imdb": "0032599"})
+
+
+def torrents(folder):
+    """A bad file from a real download is blocked and replaced; a poor one stays until the next is downloaded."""
+    (LAB / "qbittorrent/qBittorrent").mkdir(parents=True)
+    (LAB / "qbittorrent/qBittorrent/qBittorrent.conf").write_text(
+        "[LegalNotice]\nAccepted=true\n[BitTorrent]\nSession\\DefaultSavePath=/data/torrents\nSession\\DHTEnabled=false\n"
+        "[Preferences]\nWebUI\\Port=8080\nWebUI\\LocalHostAuth=false\nWebUI\\AuthSubnetWhitelistEnabled=true\nWebUI\\AuthSubnetWhitelist=0.0.0.0/0\n"
+        "WebUI\\HostHeaderValidation=false\nWebUI\\CSRFProtection=false\n")
+    up("qbittorrent", "lscr.io/linuxserver/qbittorrent:latest", 8080, env=["WEBUI_PORT=8080"])
+    until("qBittorrent is up", lambda: http.get("http://127.0.0.1:8080/api/v2/app/version").status_code == 200)
+    lab.serve()
+    offer(folder, "ONE")
+
+    def add(what, impl, **values):
+        schema = next(x for x in arr(7878, "GET", f"{what}/schema") if x["implementation"] == impl)
+        for f in schema["fields"]:
+            if f["name"] in values:
+                f["value"] = values.pop(f["name"])
+        arr(7878, "POST", what, json={**schema, **values, "name": impl})
+    until("Radarr has qBittorrent", lambda: add("downloadclient", "QBittorrent", host="qbittorrent", port=8080, enable=True) or True, 60)
+    until("Radarr has the indexer", lambda: add("indexer", "Torznab", baseUrl=f"http://host.docker.internal:{lab.PORT}", apiPath="/api", categories=[2000],
+                                                enableRss=False, enableAutomaticSearch=True, enableInteractiveSearch=True) or True, 60)
+    found = arr(7878, "GET", "movie/lookup", params={"term": "tmdb:3085"})[0]
+    cur("settings", {"settle_minutes": 0})
+    m = arr(7878, "POST", "movie", json={**found, "qualityProfileId": 1, "rootFolderPath": "/data/movies", "monitored": True, "addOptions": {"searchForMovie": True}})
+
+    def has(x):
+        f = arr(7878, "GET", f"movie/{m['id']}").get("movieFile") or {}
+        return f if (f.get("sceneName") or "").endswith(x) else None
+    first = until("Radarr downloaded the first release", lambda: has("ONE"), 300)
+    offer(folder, "TWO")
+    until("Curatorr found it broken, and Radarr got the second", lambda: has("TWO"), 400)
+    blocked = [b["sourceTitle"] for b in arr(7878, "GET", "blocklist", params={"pageSize": 50})["records"]]
+    assert any(b.endswith("ONE") for b in blocked), blocked
+    two = folder / f"{FRIDAY}TWO.mkv"
+    before = two.read_bytes()
+    here = LAB / "data" / Path(has("TWO")["path"]).relative_to("/data")
+    assert os.stat(here).st_ino == os.stat(two).st_ino and os.stat(two).st_nlink == 2, "Radarr made a hard link"
+
+    def row():
+        return next((r for r in cur("files?q=His Girl")["rows"]), {})
+    until("Curatorr looked at the second one", lambda: row().get("state") not in ("queued", None) and row().get("visited"), 200)
+    assert list(here.parent.glob("*.en.srt")), "the English subtitle is ready while the file is seeding"
+    assert two.read_bytes() == before and os.stat(two).st_nlink == 2, "a seeding file was touched"
+    print("     seeding:", row()["state"], "-", row()["reason"])
+
+    offer(folder, "THREE")
+    cur(f"file/{row()['id']}/replace", {})
+    until("Another copy is on its way, and the old one still here", lambda: "another copy" in (row().get("reason") or "") and here.exists(), 120)
+    until("The third release took its place", lambda: has("THREE"), 420)
+    assert two.exists() and two.read_bytes() == before
+    texts = [e["text"] for e in cur("events?q=His Girl")["rows"]]
+    assert any("made room for it" in x for x in texts), texts
+    assert first["id"] != has("THREE")["id"]
+
+
+def plex():
+    """Plex without an account, reachable from the lab only. Returns False when it can't get metadata, which isn't Curatorr's fault."""
+    sh("docker", "run", "-d", "--name", "plex", "--network", "lab", "-p", "32400:32400", "-e", "TZ=Etc/UTC", "-e", "ALLOWED_NETWORKS=0.0.0.0/0",
+       "-e", f"PLEX_UID={UID}", "-e", f"PLEX_GID={GID}", "-v", f"{LAB}/plex:/config", "-v", f"{LAB}/data:/data", "plexinc/pms-docker:latest")
+    h = {"Accept": "application/json", "X-Plex-Client-Identifier": "lab", "X-Plex-Product": "lab"}
+    url = "http://127.0.0.1:32400"
+    until("Plex is up", lambda: http.get(f"{url}/library/sections", headers=h).status_code == 200)
+    r = http.post(f"{url}/library/sections", headers=h, params={"name": "Films", "type": "movie", "agent": "tv.plex.agents.movie", "scanner": "Plex Movie",
+                                                                 "language": "en-US", "location": "/data/movies"})
+    print("     library:", r.status_code)
+    items = lambda: http.get(f"{url}/library/sections/1/all", headers=h, params={"includeGuids": 1}).json()["MediaContainer"].get("Metadata", [])  # noqa: E731
+    night = until("Plex scanned the films", lambda: next((i for i in items() if "Living Dead" in i["title"]), None), 240)
+    key = night["ratingKey"]
+    get = lambda: http.get(f"{url}/library/metadata/{key}", headers=h, params={"includeGuids": 1}).json()["MediaContainer"]["Metadata"][0]  # noqa: E731
+    try:
+        until("Plex matched it", lambda: any(g["id"].startswith("tmdb://") for g in get().get("Guid", [])), 90)
+    except SystemExit:
+        print("     Plex gets no metadata here, so correcting a match can't be tried")
+        return
+    wrong = next(x for x in http.get(f"{url}/library/metadata/{key}/matches", headers=h, params={"manual": 1, "title": "Night of the Living Dead", "year": 1990}).json()
+                 ["MediaContainer"]["SearchResult"] if x.get("year") == 1990)
+    http.put(f"{url}/library/metadata/{key}/match", headers=h, params={"guid": wrong["guid"], "name": wrong["name"], "year": 1990})
+    until("Plex has the wrong film", lambda: get().get("year") == 1990, 90)
+    cur("connection/plex", {"url": "http://plex:32400", "key": "x"})
+    until("Curatorr gave Plex the right one", lambda: get().get("year") == 1968 and {"id": "tmdb://10331"} in get()["Guid"], 240)
+
+
 def muxarr_profile():
     """Muxarr has no API for its settings, so its first profile is put in its database."""
     until("Muxarr made its database", lambda: http.get("http://127.0.0.1:8183/health").status_code < 500 and (LAB / "muxarr/muxarr.db").exists())
@@ -102,12 +214,13 @@ def muxarr_profile():
 
 
 def main():
-    for n in ("radarr", "sonarr", "bazarr", "muxarr", "curatorr"):
+    for n in ("radarr", "sonarr", "bazarr", "muxarr", "curatorr", "qbittorrent", "plex"):
         sh("docker", "rm", "-f", n, check=False)
     sh("docker", "network", "create", "lab", check=False)
     shutil.rmtree(LAB, ignore_errors=True)
     LAB.mkdir(parents=True)
     film, episode, en = media()
+    folder = downloads()
     print("ok   films made", flush=True)
 
     for n, port in (("radarr", 7878), ("sonarr", 8989)):
@@ -204,6 +317,11 @@ def main():
     assert all(r["state"] == "done" for r in cur("files")["rows"])
     for e in cur("events")["rows"][:12]:
         print("    ", e["level"][:7].ljust(8), e["program"].ljust(11), (e["name"] or "")[:14].ljust(15), e["text"])
+    for c in cur("check"):
+        print("     check", {True: "ok", False: "NO", None: "--"}[c["ok"]], c["where"].ljust(8), c["what"], ("→ " + c["fix"]) if c["fix"] else "")
+    print("     status", cur("status"))
+    torrents(folder)
+    plex()
     print("\nEverything is as it should be.")
 
 

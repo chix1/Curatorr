@@ -12,7 +12,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, clients, db, loop, paths, settings, sidecars, tools, vault
+from . import __version__, check, clients, db, loop, paths, settings, sidecars, tools, vault
 
 STATIC = Path(__file__).parent / "static"
 
@@ -65,6 +65,22 @@ def health():
     return {"ok": True, "version": __version__}
 
 
+@app.get("/api/check")
+def setup_check():
+    return check.run()
+
+
+@app.get("/api/status")
+def status():
+    """A few numbers for Homepage and other dashboards."""
+    n = {r["state"]: r["n"] for r in db.q("SELECT state, count(*) n FROM file WHERE ignored=0 GROUP BY state")}
+    s, now = settings.all_(), loop.status["now"] or {}
+    total = sum(n.values())
+    return {"finished": n.get("done", 0), "total": total, "percent": round(100 * n.get("done", 0) / total, 1) if total else 0,
+            "needs_you": n.get("needs", 0), "waiting": n.get("waiting", 0), "saved_gb": round(db.get("saved", 0) / 1e9, 1),
+            "status": "Paused" if s["paused"] else now.get("title") or ("Preview" if s["mode"] == "preview" else "Resting")}
+
+
 @app.get("/api/overview")
 def overview():
     s = settings.all_()
@@ -91,7 +107,10 @@ def overview():
             "only_plex": db.get("only_plex", {"n": 0})["n"], "now": loop.status["now"], "mode": s["mode"], "paused": s["paused"],
             "in_window": loop.in_window(s), "window": [s["window_from"], s["window_to"]] if s["window_on"] else None, "languages": s["languages"],
             "saved": db.get("saved", 0), "synced": db.get("synced"), "connected": sorted(k for k, v in settings.connections().items() if v.get("url")),
-            "archive": db.one("SELECT count(*) n FROM vault")["n"],
+            "archive": db.one("SELECT count(*) n FROM vault")["n"], "night": loop.last_night(),
+            "would": db.q("SELECT json_extract(p.value,'$.kind') what, count(DISTINCT f.id) n, sum(json_extract(p.value,'$.size')) size FROM file f, json_each(f.plan) p "
+                          "WHERE f.state IN ('planned','needs') AND f.ignored=0 AND json_extract(p.value,'$.kind') IS NOT NULL GROUP BY what ORDER BY n DESC")
+            if s["mode"] == "preview" else [],
             "days": db.q("SELECT date(ts,'unixepoch','localtime') day, count(DISTINCT file_id) n FROM event WHERE level='success' AND ts>? "
                          "AND file_id IS NOT NULL GROUP BY day", (time.time() - 30 * 86400,))}
 

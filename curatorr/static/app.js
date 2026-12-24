@@ -66,6 +66,8 @@ async function overview() {
   <div class="line">${order.filter(s => o.states[s]).map(s => `<a class="s-${s}" style="flex:${o.states[s]}" href="/library?state=${s}" title="${STATES[s]}: ${nf.format(o.states[s])}"></a>`).join('')}</div>
   <div class="keys">${order.filter(s => o.states[s]).map(s => `<a href="${s === 'needs' ? '/needs' : '/library?state=' + s}"><i class="dot s-${s}"></i><b class="num">${nf.format(o.states[s])}</b>${STATES[s]}</a>`).join('')}</div>
   <section class="panel"><div class="now" id="now"></div></section>
+  ${o.would.length ? `<section class="panel" style="margin-top:1.1rem"><h2>What automatic would do with the ${nf.format((o.states.planned || 0) + (o.states.needs || 0))} files read so far</h2><div class="sums">${o.would.map(w => `<div><b class="num">${nf.format(w.n)}</b><span>${esc(w.what)}${w.size > 1e9 ? ` <span class="dim">${size(w.size)}</span>` : ''}</span></div>`).join('')}</div></section>` : ''}
+  ${o.night && o.mode === 'auto' ? `<section class="panel" style="margin-top:1.1rem"><h2>${new Date(o.night.day * 1000).toLocaleDateString('en', {weekday: 'long'})} night</h2><div class="sums">${[[o.night.finished, 'files finished'], [o.night.rewritten, 'rewritten'], [o.night.subtitles, 'subtitles made or synced'], [o.night.saved > 1e8 ? size(o.night.saved) : 0, 'less on the disks'], [o.night.errors, 'errors', '/activity?level=problems']].filter(x => x[0] || x[2]).map(([n, t, u]) => `${u && n ? `<a href="${u}">` : '<div>'}<b class="num">${typeof n === 'number' ? nf.format(n) : n}</b><span>${t}</span>${u && n ? '</a>' : '</div>'}`).join('')}</div></section>` : ''}
   <div class="grid home">
     <section class="panel"><h2>The goal, file by file</h2>${Object.values(o.goals).some(g => g[1]) ? GOALS(o).map(([k, t]) => {
       const [n, of] = o.goals[k]; if (!of) return `<div class="goal faint"><span>${t}</span><span class="bar"></span><span></span><span class="small">not read</span></div>`;
@@ -260,12 +262,15 @@ async function connections(first) {
   <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(20rem,1fr))">${Object.entries(CONN).map(([k, [n, port, key]]) => `<form class="panel conn" data-conn="${k}"><h2 style="margin:0;display:flex;justify-content:space-between">${n}<span class="small dim" data-st="${k}">${d.connections[k].url ? '…' : 'Not connected'}</span></h2>
     <label>Address<input name="url" placeholder="http://server:${port}" value="${esc(d.connections[k].url)}"></label><label>${key}<input name="key" type="password" autocomplete="off" placeholder="${d.connections[k].has_key ? 'Saved' : ''}"></label><button class="main">Save and test</button></form>`).join('')}
   <section class="panel"><h2>New files</h2><p class="dim small" style="margin-bottom:.9rem">Radarr and Sonarr can tell Curatorr about every import. The address has to be one they can reach.</p><form class="conn" id="hooks"><label>Curatorr’s address<input name="base" value="${esc(location.origin)}"></label><button>Add to Radarr and Sonarr</button></form></section>
+  <section class="panel" style="grid-column:1/-1"><h2>Is everything set up right?</h2><div id="check"><p class="dim">Looking…</p></div></section>
   <section class="panel"><h2>Files</h2>${Object.keys(d.mappings).length ? `<dl>${Object.entries(d.mappings).flatMap(([k, ms]) => ms.map(m => `<dt>${k === 'movie' ? 'Films' : 'Series'}</dt><dd>${esc(m.theirs || '/')} is ${esc(m.ours || '/')} here</dd>`)).join('')}</dl>` : '<p class="dim">Found by itself once Radarr or Sonarr is connected.</p>'}</section></div>`;
   main.querySelectorAll('[data-conn]').forEach(f => f.onsubmit = async e => {
     e.preventDefault(); const b = $('button', f), st = $(`[data-st=${f.dataset.conn}]`); b.disabled = true;
     try { const r = await api('connection/' + f.dataset.conn, {url: f.url.value, key: f.key.value}); st.textContent = r.version || 'Not connected'; f.key.value = ''; toast(r.version ? 'Connected' : 'Removed'); side(); } catch (x) { toast(x.message, 1); } b.disabled = false;
   });
   $('#hooks').onsubmit = async e => { e.preventDefault(); try { const r = await api('webhooks/add', {base: e.target.base.value}); toast(r.done.length ? 'Added to ' + r.done.join(' and ') : 'Connect Radarr or Sonarr first'); } catch (x) { toast(x.message, 1); } };
+  if (!first) api('check').then(rows => { const el = $('#check'); if (el) el.innerHTML = rows.map(x => `<div class="chk"><i class="dot ${x.ok === false ? 's-needs' : x.ok ? 's-done' : 's-queued'}"></i><span class="dim">${esc(x.where)}</span><span>${esc(x.what)}${x.fix ? `<span class="ch">${esc(x.fix)}</span>` : ''}</span></div>`).join(''); }).catch(() => {});
+  else $('#check').closest('section').remove();
   api('connections/test').then(r => { for (const [k, v] of Object.entries(r)) { const s = $(`[data-st=${k}]`); if (s) { s.textContent = v.ok ? v.version : v.why; s.style.color = v.ok ? 'var(--good)' : 'var(--bad)'; } } });
 }
 

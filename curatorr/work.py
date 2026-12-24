@@ -56,8 +56,9 @@ class Visit:
     def log(self, program, text, level="info", **detail):
         db.log(program, text, level, file=self.file, detail=detail or None)
 
-    def will(self, what, why=""):
-        self.plan.append({"what": what, "why": why})
+    def will(self, what, why="", kind="", size=0):
+        """kind and size: for adding up what the whole library would get."""
+        self.plan.append({"what": what, "why": why, **({"kind": kind} if kind else {}), **({"size": size} if size else {})})
 
     def ok(self, key) -> bool:
         return key in self.memo.get("accepted", [])
@@ -114,7 +115,7 @@ class Visit:
             state, reason, hours = ("needs", str(e), None) if tries >= 3 else ("waiting", str(e), 24 * tries)
             actions = ["retry"] if tries >= 3 else []
         flags = [x for x in self.memo.pop("quality", []) if not self.ok(f"flag:{x['text']}")]
-        self.save(state=state, flags=flags or None, reason=reason, actions=actions, plan=self.plan, goal=self.goal(), rules=settings.RULES_VERSION,
+        self.save(state=state, flags=flags or None, reason=reason, actions=actions, plan=self.plan, goal=self.goal(), rules=rules.signature(self.title, self.file, self.s),
                   next_at=time.time() + (hours or 0) * 3600 if hours is not None else 0, visited=time.time(),
                   **({"tries": 0} if state in ("done", "planned") else {}))
         return state, reason
@@ -178,7 +179,7 @@ class Visit:
         self.log("curatorr", f"Broken file: {why}", "error")
         self.secure_sidecars()
         if not self.auto:
-            self.will("Block this release and get another one", why)
+            self.will("Block this release and get another one", why, "Broken files get another copy")
             raise Ask(f"broken: {why}", ["replace", "fine"], key="broken")
         if not self.s["replace_broken"]:
             raise Ask(f"broken: {why}", ["replace", "fine"], key="broken")
@@ -413,15 +414,15 @@ class Visit:
         text = [t for t in inside if t["text"] and not t["forced"]]
         why = f"now: {', '.join(cur['problems'])}" if cur else ""
         if any(not t["hi"] for t in text):
-            self.will(f"{label(lang)}: save the one inside the file", why)
+            self.will(f"{label(lang)}: save the one inside the file", why, f"{label(lang)} subtitle taken from inside the file")
         elif text:
-            self.will(f"{label(lang)}: make a normal one from the SDH inside the file", why)
+            self.will(f"{label(lang)}: make a normal one from the SDH inside the file", why, f"{label(lang)} subtitle made from SDH")
         elif cur and cur["problems"] == ["out of sync"]:
-            self.will(f"{label(lang)}: sync it", why)
+            self.will(f"{label(lang)}: sync it", why, f"{label(lang)} subtitle synced")
         elif cur and "SDH" in cur["problems"]:
-            self.will(f"{label(lang)}: take the sound descriptions out", why)
+            self.will(f"{label(lang)}: take the sound descriptions out", why, f"{label(lang)} subtitle made from SDH")
         else:
-            self.will(f"{label(lang)}: get one through Bazarr", why)
+            self.will(f"{label(lang)}: get one through Bazarr", why, f"{label(lang)} subtitle looked for with Bazarr")
         return cur or {}
 
     # rungs
@@ -801,14 +802,18 @@ class Visit:
     def describe(self, meta, header, plan, drop):
         if plan:
             if "container" in plan["todo"]:
-                self.will("Change the container to MKV", self.f["container"])
+                self.will("Change the container to MKV", self.f["container"], "Changed to MKV")
             for d in self.audio["drop"] if "audio" in plan["todo"] else []:
-                self.will(f"Remove audio: {d['why']}", "")
+                self.will(f"Remove audio: {d['why']}", "", "Other sound tracks removed", d["bytes"] or 0)
         if self.f["subtitles"] and self.s["remove_embedded"]:
-            self.will(f"Remove {len(self.f['subtitles'])} subtitle tracks inside the file", "when both languages are approved")
+            self.will(f"Remove {len(self.f['subtitles'])} subtitle tracks inside the file", "when both languages are approved",
+                      "Subtitles taken out of the file", sum(t["bytes"] or 0 for t in self.f["subtitles"]))
         for x in meta["fixes"] + self.audio["fixes"]:
             if x["how"] not in ("cut-only", "stream-later") or plan:
-                self.will(f"Set {x['field']}: {x['want']}", f"now: {x['now'] or 'missing'}")
+                self.will(f"Set {x['field']}: {x['want']}", f"now: {x['now'] or 'missing'}",
+                          {"colour": "Colour information written", "colour in the video": "Colour information written", "mastering display": "HDR details written",
+                           "light level": "HDR details written", "Dolby Vision": "HDR details written", "audio language": "Sound gets its language"}.get(
+                              x["field"], "Title, tags and names put right"))
 
     def can_touch(self):
         name = os.path.basename(self.path)
@@ -918,6 +923,7 @@ class Visit:
         tmp, video = src.parent / f".{src.stem}.curatorr.tmp", src.parent / f".{src.stem}.curatorr-video.tmp"
         words = {"container": "MKV", "audio": "other audio out", "subtitles": "embedded subtitles out", "video": "colour information"}
         self.step(", ".join(words[t] for t in plan["todo"]), 0)
+        db.put("unfinished", [str(tmp), str(video)])
         try:
             if plan["stream_colour"]:
                 p, t, m = plan["stream_colour"]
@@ -965,10 +971,11 @@ class Visit:
         finally:
             for t in (tmp, video):
                 t.unlink(missing_ok=True)
+            db.put("unfinished", None)
         saved = self.f["size"] - os.path.getsize(final)
         self.log("mkvmerge", f"New file in place: {', '.join(words[t] for t in plan['todo'])}"
                  + (f" (−{saved / 1e6:.0f} MB)" if saved > 1e6 else ""), "success",
-                 removed=[d["why"] for d in self.audio["drop"] if d["index"] in plan["drop_audio"]] + [f"subtitles: {d['why']}" for d in drop],
+                 saved=max(0, saved), removed=[d["why"] for d in self.audio["drop"] if d["index"] in plan["drop_audio"]] + [f"subtitles: {d['why']}" for d in drop],
                  changes=[{k: x.get(k) for k in ("field", "now", "want")} for x in meta["fixes"]])
         db.put("saved", db.get("saved", 0) + max(0, saved))
         if str(final) != self.path:
@@ -1136,6 +1143,11 @@ def finish_swap():
     """The power went between two renames: put the old file back, or clear it away when the new one is in place."""
     w = db.get("swap")
     if not w:
+        for p in db.get("unfinished") or []:        # gigabytes of a new file that never got ready
+            if os.path.exists(p):
+                os.remove(p)
+                db.log("curatorr", "Cleared away a new file that was interrupted")
+        db.put("unfinished", None)
         return
     if os.path.exists(w["old"]):
         if os.path.exists(w["final"]):
