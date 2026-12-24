@@ -67,7 +67,7 @@ input[type=search]{width:min(24rem,100%)}
 .sums a:hover{text-decoration:underline}
 #check{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,30rem),1fr));gap:.1rem 2.5rem}
 .chk{display:grid;grid-template-columns:1rem 5rem 1fr;gap:.8rem;padding:.38rem 0;align-items:start}
-.chk .dot{margin-top:.42em}
+.chk .dot{align-self:start;margin-top:.42em}
 .chk .ch{display:block;color:var(--ask);font-size:.9rem}
 .poster{aspect-ratio:2/3;border-radius:.45rem;background:var(--raise);object-fit:cover;width:100%;display:block}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(27rem,1fr));gap:1rem}

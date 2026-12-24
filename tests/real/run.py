@@ -188,6 +188,8 @@ def plex():
     try:
         until("Plex matched it", lambda: any(g["id"].startswith("tmdb://") for g in get().get("Guid", [])), 90)
     except SystemExit:
+        m = http.get(f"{url}/library/metadata/{key}/matches", headers=h, params={"manual": 1, "title": "Night of the Living Dead", "year": 1968})
+        print("     Plex says:", get().get("guid"), get().get("Guid"), m.status_code, m.text[:300])
         print("     Plex gets no metadata here, so correcting a match can't be tried")
         return
     wrong = next(x for x in http.get(f"{url}/library/metadata/{key}/matches", headers=h, params={"manual": 1, "title": "Night of the Living Dead", "year": 1990}).json()

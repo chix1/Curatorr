@@ -125,7 +125,7 @@ def follow_up():
         handed.pop(fid)
         f = db.one("SELECT f.*, t.kind, t.arr_id FROM file f JOIN title t ON t.id=f.title_id WHERE f.id=?", (int(fid),))
         if c and f:
-            db.log("muxarr", f"Muxarr: {c['state'].lower()}", "success" if c["state"] == "Completed" else "warning", file=f)
+            db.log("muxarr", f"Muxarr: {c['state'].lower()}", "info" if c["state"] == "Completed" else "warning", file=f)
             intake.sync_one(f["kind"], f["arr_id"])         # Muxarr may have had it renamed
             if db.one("SELECT 1 FROM file WHERE id=?", (f["id"],)):
                 Visit(f["id"]).after_muxarr()
