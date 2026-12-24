@@ -17,7 +17,7 @@ class Client:
 
     def __init__(self, url, key):
         self.url, self.key = url.rstrip("/"), key
-        self.http = httpx.Client(timeout=60, headers={self.header: key, "Accept": "application/json"}, trust_env=False)
+        self.http = httpx.Client(timeout=60, headers={"Accept": "application/json", **({self.header: key} if key else {})}, trust_env=False)
 
     def call(self, method, path, timeout=60, **kw):
         try:
