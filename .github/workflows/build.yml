@@ -48,3 +48,7 @@ jobs:
         run: echo "tags=ghcr.io/${GITHUB_REPOSITORY,,}:latest,ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         with: {context: ., push: true, tags: "${{ steps.t.outputs.tags }}", cache-from: type=gha}
+      - name: Can anyone pull it?
+        run: |
+          docker logout ghcr.io
+          docker pull -q "ghcr.io/${GITHUB_REPOSITORY,,}:latest" || echo "::warning::The package is private. Make it public under Packages, Package settings"
