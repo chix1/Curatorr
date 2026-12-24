@@ -109,7 +109,7 @@ async function needs() {
   const groups = {};
   for (const f of d.files) (groups[f.reason.replace(/^(broken).*/, 'Broken files').replace(/\d+/g, '#')] ??= []).push(f);
   const card = (r, why, acts, href) => `<article class="card"><a href="${href}">${poster(r)}</a><div class="body"><a href="${href}"><b>${esc(r.name)}</b> <span class="dim">${esc(code(r))}</span></a><p class="why small">${esc(cap(why))}</p><div class="acts">${acts}</div></div></article>`;
-  const cards = fs => bundle(fs, f => f.reason).map(b => cardOf(b, f => f.reason, (b[0].actions || []).map(a => [a, ACTS[a]]))).join('');
+  const cards = fs => { const all = bundle(fs, f => f.reason); return all.slice(0, 80).map(b => cardOf(b, f => f.reason, (b[0].actions || []).map(a => [a, ACTS[a]]))).join('') + (all.length > 80 ? `<p class="dim">and ${nf.format(all.length - 80)} more titles</p>` : ''); };
   const title = fs => fs[0].reason.startsWith('broken') ? 'Broken files' : cap(fs[0].reason);
   const list = Object.entries(groups).filter(g => g[1].length > 1).sort((a, b) => b[1].length - a[1].length).map(([k, fs]) => [k, fs, title(fs)]);
   const single = Object.values(groups).filter(fs => fs.length === 1).flat();
