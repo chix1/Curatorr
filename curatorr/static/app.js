@@ -153,7 +153,7 @@ async function file(id) {
   const m = v?.mastering, fact = (k, val) => val ? `<dt>${k}</dt><dd>${val}</dd>` : '';
   main.innerHTML = `<div class="head">${poster(t)}<div><h1>${esc(t.name)} <span class="faint">${esc(code(r))}</span></h1><p class="dim">${esc(f.ep_title || '')}</p>
     <div class="top" style="margin:.8rem 0">${state(f.state)}<span class="dim">${esc(cap(f.reason))}</span></div>${chips(f.goal, over.languages)}
-    <div class="top" style="margin:1rem 0 0">${(f.actions || []).map((a, i) => `<button class="${i ? '' : 'main'}" data-file="${f.id}" data-act="${a}">${ACTS[a]}</button>`).join('')}<button data-file="${f.id}" data-act="now">${over.mode === 'preview' ? 'Look now' : 'Do it now'}</button>
+    <div class="top" style="margin:1rem 0 0">${(f.actions || []).map((a, i) => `<button class="${i ? '' : 'main'}" data-file="${f.id}" data-act="${a}">${ACTS[a]}</button>`).join('')}${over.mode === 'preview' ? `<button class="main" data-file="${f.id}" data-act="real">Do this one for real</button><button data-file="${f.id}" data-act="now">Look again</button>` : `<button data-file="${f.id}" data-act="now">Do it now</button>`}
     ${(f.actions || []).includes('replace') ? '' : `<button data-file="${f.id}" data-act="replace">Get another copy</button>`}<button data-file="${f.id}" data-act="leave">Leave this file alone</button></div></div></div>
   <div class="grid two">
     ${f.plan?.length ? `<section class="panel"><h2>${over.mode === 'preview' ? 'What Curatorr would do' : 'Still to do'}</h2><ul class="plan">${f.plan.map(p => `<li><span>${esc(p.what)} <span class="dim small">${esc(p.why)}</span></span></li>`).join('')}</ul></section>` : ''}
@@ -263,7 +263,8 @@ document.addEventListener('click', async e => {
       else if (d.all) { const fs = main._groups[d.all]; for (const f of fs) await api(`file/${f.id}/${d.act}`, {}); toast(`Done for ${fs.length}`); show(); }
       else if (d.file) {
         if (d.act === 'replace' && !await sure('Get another copy?', 'Radarr or Sonarr blocks this release, removes the file and searches. The file stays if there is nothing else that your rules allow.', 'Get another')) return;
-        b.disabled = true; await api(`file/${d.file}/${d.act}`, {}); toast(d.act === 'now' || d.act === 'retry' ? 'Next in line' : 'OK'); setTimeout(show, 400);
+        if (d.act === 'real' && !await sure('Do this one for real?', 'Curatorr does everything listed for this file. The rest of the library stays in preview.', 'Do it')) return;
+        b.disabled = true; await api(`file/${d.file}/${d.act}`, {}); toast(['now', 'retry', 'real'].includes(d.act) ? 'Next in line' : 'OK'); setTimeout(show, 400);
       }
       else if (d.title) { b.disabled = true; await api(`title/${d.title}/${d.act}`, {}); b.closest('.card').remove(); }
       else if (d.read) { const r = await api('archive/' + d.read); $('#dlg').innerHTML = `<pre>${esc(r.text)}</pre><button onclick="this.closest('dialog').close()">Close</button>`; $('#dlg').showModal(); }

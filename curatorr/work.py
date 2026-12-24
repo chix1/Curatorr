@@ -35,9 +35,9 @@ def now_text(ts=None):
 
 
 class Visit:
-    def __init__(self, file_id, step=lambda text, pct=None: None, force=False):
+    def __init__(self, file_id, step=lambda text, pct=None: None, force=False, for_real=False):
         self.s = settings.all_()
-        self.auto = self.s["mode"] == "auto"
+        self.auto = for_real or self.s["mode"] == "auto"      # for_real: this one file, while the rest is still in preview
         self.file = db.one("SELECT * FROM file WHERE id=?", (file_id,))
         for k in ("episodes", "episode_ids", "arr", "memo"):
             self.file[k] = db.js(self.file[k], {} if k in ("arr", "memo") else [])
@@ -94,7 +94,7 @@ class Visit:
             if self.f.get("nlink", 1) > 1 and self.pending:
                 raise Later("still seeding", 24, "seeding")
             if not self.auto and self.plan:
-                state, reason = "planned", self.plan[0]["what"]
+                state, reason = "planned", f"{len(self.plan)} things to do"
         except Later as e:
             state, reason, hours = e.state, e.reason, e.hours
         except Ask as e:

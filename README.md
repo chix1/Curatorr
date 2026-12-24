@@ -31,7 +31,8 @@ On Unraid, use [`unraid/curatorr.xml`](unraid/curatorr.xml).
 
 1. Open `http://server:8622` and connect Radarr, Sonarr, Bazarr, Muxarr and Plex
 2. Under *Connections*, press *Add to Radarr and Sonarr*, so new files are known at once
-3. It starts in **preview**: it reads files and shows what it would do, and changes nothing. Turn on *Automatic* when that looks right
+3. It starts in **preview**: it reads files and shows what it would do, and changes nothing. Open a film and press *Do this one for real* to try it on that
+   film alone. Turn on *Automatic* when it looks right
 
 **Muxarr:** keep the profile you have, as long as it keeps subtitles in your languages, SDH included. Curatorr takes them out of the file when
 they are safe. Turn off *Clear file title* in Muxarr if you want titles inside the files, and turn on *Skip hardlinked files*.

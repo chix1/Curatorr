@@ -384,3 +384,13 @@ def test_the_sound_decides(world, go, tmp_path):
     r = go()["Alpha"]
     assert r["state"] == "done", (r["reason"], errors())
     assert subs.compare(text(p.with_suffix(".sv.srt")), EN)["verdict"] == "in_sync" and text(p.with_suffix(".en.srt")) == subs.parse(make.srt(EN))
+
+
+def test_one_for_real_while_the_rest_is_in_preview(world, go):
+    from curatorr import loop
+    settings.save({"mode": "preview"})
+    a = movie(world, 1, "Alpha", subs=[("eng", "", EN), ("swe", "", SV)])
+    b = movie(world, 2, "Beta", subs=[("eng", "", EN), ("swe", "", SV)])
+    go()
+    loop._task("visit", (db.one("SELECT f.id FROM file f JOIN title t ON t.id=f.title_id WHERE t.name='Alpha'")["id"], True))
+    assert not facts.read(a)["subtitles"] and len(facts.read(b)["subtitles"]) == 2

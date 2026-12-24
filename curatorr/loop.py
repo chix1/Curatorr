@@ -69,14 +69,14 @@ def still_seeding(f) -> bool:
     return False
 
 
-def visit(f, force=False):
+def visit(f, force=False, for_real=False):
     global _last_disk
     if f["state"] == "seeding" and not force and still_seeding(f):
         return
     t = db.one("SELECT * FROM title WHERE id=?", (f["title_id"],))
     set_now(file_id=f["id"], title=t["name"], label=rules.episode_code({**f, "episodes": db.js(f["episodes"], [])}) if t["kind"] == "show" else str(t["year"] or ""),
             poster=t["poster"], since=time.time(), step="starting", pct=None)
-    v = Visit(f["id"], _step, force)
+    v = Visit(f["id"], _step, force, for_real)
     try:
         state, reason = v.run()
         if v.touched_subs:
@@ -194,9 +194,9 @@ def _task(name, args):
     elif name == "recheck":
         recheck()
     elif name == "visit":
-        f = db.one("SELECT * FROM file WHERE id=?", args)
+        f = db.one("SELECT * FROM file WHERE id=?", args[:1])
         if f:
-            visit(f, force=True)
+            visit(f, force=True, for_real=len(args) > 1)
     elif name == "replace":
         fid, why = args
         f = db.one("SELECT * FROM file WHERE id=?", (fid,))

@@ -196,6 +196,8 @@ def act(id_: int, what: str):
     if what in ("retry", "now"):
         db.update("file", id_, tries=0)
         loop.add("visit", id_)
+    elif what == "real":
+        loop.add("visit", id_, True)
     elif what == "translate":
         s = settings.all_()
         goal = db.js(f["goal"], {}).get("subs", {})
