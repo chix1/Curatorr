@@ -39,6 +39,9 @@ compared. The archive belongs to the film, not to the file, so it survives a rep
 - its timing fits. It is laid on top of a subtitle that came inside the video (any language: people speak at the same time in all of
   them), as a whole and in up to eight parts. Every part has to fit within half a second. That finds a subtitle that is late, one for
   another framerate, one for another cut, and one for another film
+- only picture subtitles inside (PGS, VobSub): when they are shown is used instead
+- nothing inside: the two languages are laid on top of each other. When they don't follow each other, the film's sound decides which one is
+  right, and the other is synced to it. If the sound can't tell, you are asked
 
 **The ladder**, per language. The first step that gives an approved subtitle wins:
 
@@ -58,7 +61,8 @@ Ads are pointed out by subcleaner, and only lines that look like an ad or a cred
 A film whose original language is the first language in the list needs only that one.
 
 **Embedded subtitles are removed** when every language has an approved file, and every text track in your languages is in the archive.
-A picture subtitle without a language stops it, since nobody knows what would be lost. Picture subtitles (PGS, VobSub) are not archived.
+A picture subtitle without a language stops it, since nobody knows what would be lost, and so does one whose replacement can't be proved to be in
+time. Picture subtitles are not archived.
 
 **Extra subtitle files** (SDH, forced, doubles, other languages) are removed when every language has an approved file. They are in the archive.
 

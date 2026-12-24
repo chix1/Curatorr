@@ -205,6 +205,8 @@ class Visit:
         if not mine and text:
             mine = [max(text, key=lambda t: t["count"] or 0)]     # any language tells when people speak
         if not mine:
+            if self.auto and not text and self.f["subtitles"]:
+                self.picture_timing()
             return
         if not self.auto:
             self.will("Copy the subtitles inside the file to the archive", f"{len(mine)} tracks")
@@ -222,8 +224,27 @@ class Visit:
                     vault.put_file(self.owner, lang, role, "embedded", original, source=self.stamp(), note=t["name"] or "")
                 self.tracks[t["index"]] = vault.put_file(self.owner, lang, role, "embedded", p, source=self.stamp(), note=t["name"] or "")
         self.memo["vaulted"] = {"stamp": self.stamp(), "tracks": {i: r["id"] for i, r in self.tracks.items()}}
+        self.memo["proof"] = [r["id"] for r in self.tracks.values()]
         self.save()
         self.log("mkvextract" if self.f["container"] == "mkv" else "ffmpeg", f"{len(self.tracks)} subtitles copied to the archive")
+
+    def picture_timing(self):
+        """Only picture subtitles inside: nobody can read them here, but when they are shown is proof enough for timing."""
+        if self.memo.get("pictures") == self.stamp():
+            return
+        orig = self.title["original_language"]
+        t = max((t for t in self.f["subtitles"] if t["image"] and not t["forced"]), default=None,
+                key=lambda t: (same(t["language"], orig), any(same(t["language"], x) for x in self.s["languages"]), t["bytes"] or 0))
+        self.memo["pictures"] = self.stamp()
+        if not t:
+            return
+        self.step("reading when the picture subtitles are shown")
+        cues = shown(self.path, t["index"])
+        if len(cues) >= 12:
+            data = "".join(f"{i}\n{srt_time(a)} --> {srt_time(b)}\n(picture {i}) shown\n\n" for i, (a, b) in enumerate(cues, 1)).encode()
+            r = vault.put(self.owner, t["language"], "timing", "embedded", data, source=self.stamp(), note="when the picture subtitles are shown")
+            self.memo["proof"] = [r["id"]]
+            self.log("ffprobe", f"Timing taken from the picture subtitles ({len(cues)})")
 
     def secure_sidecars(self):
         if not self.auto:
@@ -239,7 +260,8 @@ class Visit:
 
     def reference(self, lang=None):
         """A subtitle that is certainly in time: one that came inside the video. Any language will do."""
-        rows = [r for r in self.tracks.values() if r["role"] != "forced" and (r["cues"] or 0) >= 12 and r["codec"] == "srt"]
+        rows = list(self.tracks.values()) or [r for i in self.memo.get("proof", []) if (r := db.one("SELECT * FROM vault WHERE id=?", (i,)))]
+        rows = [r for r in rows if r["role"] != "forced" and (r["cues"] or 0) >= 12 and r["codec"] == "srt" and os.path.exists(r["path"])]
         if rows:
             orig = self.title["original_language"]
             best = max(rows, key=lambda r: (same(r["lang"], lang), same(r["lang"], orig), r["cues"]))
@@ -285,13 +307,52 @@ class Visit:
                 if lang in self.need:
                     wait.append(e)
         if self.auto:
-            self.surplus()
+            if doubt := self.disagree():
+                wait.append(doubt)
+            else:
+                self.surplus()
         self.save()
         asks = [e for e in wait if isinstance(e, Ask)]
         if asks:
             raise asks[0]
         if wait:
             raise wait[0]
+
+    def disagree(self) -> Exception | None:
+        """Two subtitles and nothing inside the file to measure them against: then they are measured against each other. When they
+        don't follow each other, the sound decides which one is right, and the other is synced to it."""
+        got = [(x, g) for x, g in self.approved.items() if g and g.get("path") and not g["problems"]]
+        if len(got) < 2 or any(g.get("proof") for _, g in got) or self.memo.get("ignored_quality"):
+            return None
+        pair = "+".join(hash_(Path(g["path"]).read_bytes()) for _, g in got[:2])
+        if self.memo.get("agree") == pair:
+            return None
+        (la, a), (lb, b) = got[:2]
+        if subs.compare(subs.read(b["path"]), subs.read(a["path"]))["verdict"] in ("in_sync", "unclear"):
+            self.memo["agree"] = pair
+            return None
+        self.step("two subtitles don't follow each other, listening to the film")
+        right = [(x, g) for x, g in ((la, a), (lb, b)) if self.fits_sound(g["path"])]
+        if len(right) == 1:
+            good, bad = right[0][0], lb if right[0][0] == la else la
+            fixed = self.synced(Path(self.approved[bad]["path"]).read_bytes(), {"path": right[0][1]["path"]})
+            self.log("ffsubsync", f"{label(good)} follows the sound, {label(bad)} doesn't" + (". Synced" if fixed else ""), "success" if fixed else "warning")
+            if fixed:
+                self.approved[bad]["path"] = self.place(bad, fixed)
+                self.tidy(bad, self.approved[bad])
+                return None
+        self.approved = {x: None if x in (la, lb) and x not in [r[0] for r in right] else g for x, g in self.approved.items()}
+        return Ask(f"{label(la)} and {label(lb)} subtitles don't follow each other", ["fine", "wait"])
+
+    def fits_sound(self, path) -> bool:
+        with tempfile.TemporaryDirectory(dir=db.CONFIG) as tmp:
+            out = Path(tmp) / "out.srt"
+            try:
+                tools.run(["ffsubsync", self.path, "-i", path, "-o", out, "--max-offset-seconds", "120", "--reference-stream", "a:0"], timeout=3600)
+            except tools.ToolError as e:
+                self.log("ffsubsync", str(e), "warning")
+                return False
+            return out.exists() and subs.compare(subs.read(path), subs.read(out))["verdict"] == "in_sync"
 
     def settle(self, lang) -> dict:
         """The ladder. The first rung that gives a subtitle passing every check wins; a failed try changes nothing."""
@@ -1092,6 +1153,25 @@ def damage_proof(path, f) -> tuple[str | None, int]:
     if len(severe) >= max(300, f["duration"] / 5):
         return f"{len(severe)} picture errors", 0
     return None, len(severe) if len(severe) >= 10 else 0
+
+
+def srt_time(x) -> str:
+    ms = round(x * 1000)
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def shown(path, index) -> list[tuple[float, float]]:
+    """When a picture subtitle is on screen. A picture is a big packet, taking it away is a small one."""
+    _, out, _ = tools.run(["ffprobe", "-v", "error", "-select_streams", str(index), "-show_entries", "packet=pts_time,duration_time,size",
+                           "-of", "json", path], timeout=3600)
+    p = [(float(x["pts_time"]), float(x.get("duration_time") or 0), int(x["size"])) for x in json.loads(out or "{}").get("packets", []) if x.get("pts_time")]
+    cues = []
+    for i, (at, dur, size) in enumerate(p):
+        if size < 150:
+            continue
+        end = p[i + 1][0] if i + 1 < len(p) else at + (dur or 3)
+        cues.append((at, max(at + 0.3, min(end, at + 10))))
+    return cues
 
 
 def extract(path, container, tracks, folder) -> list[tuple[dict, str, str | None]]:

@@ -1,0 +1,5 @@
+[extend]
+useDefault = true
+[allowlist]
+description = "The made-up key of the throwaway containers in tests/real"
+regexes = ['''0123456789abcdef0123456789abcdef''']

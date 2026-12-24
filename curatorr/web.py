@@ -227,7 +227,7 @@ def restore(id_: int, file_id: int):
     f = db.one("SELECT * FROM file WHERE id=?", (file_id,))
     t = db.one("SELECT * FROM title WHERE id=?", (f["title_id"],))
     f["episodes"] = db.js(f["episodes"], [])
-    if not r or vault.owner(t, f) != r["owner"]:
+    if not r or vault.owner(t, f) != r["owner"] or r["role"] == "timing":
         raise HTTPException(404, "Gone")
     video = paths.local(f["path"], t["kind"])
     if not os.path.exists(video):

@@ -99,14 +99,14 @@ def video(out, minutes=20, codec="libx264", colour=None, size="1280x720", hdr=Fa
     return cache[key]
 
 
-def film(path, minutes=20, audio=(("eng", "English", ""),), subs=(), title=None, tags=True, **kw):
+def film(path, minutes=20, voice=None, audio=(("eng", "English", ""),), subs=(), title=None, tags=True, **kw):
     """audio: (language, name, flags). subs: (language, name, rows, flags)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     base = video(path.parent.parent / "x", minutes, **kw)
     cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(base)]
     for i, _ in enumerate(audio):
-        cmd += ["-f", "lavfi", "-i", f"sine=f={300 + 100 * i}:r=48000:d={minutes * 60}"]
+        cmd += ["-i", str(voice)] if voice else ["-f", "lavfi", "-i", f"sine=f={300 + 100 * i}:r=48000:d={minutes * 60}"]
     texts = []
     for n, s in enumerate(subs):
         p = path.parent / f"tmp{n}.srt"
@@ -127,4 +127,42 @@ def film(path, minutes=20, audio=(("eng", "English", ""),), subs=(), title=None,
     subprocess.run([*cmd, str(path)], check=True)
     for p in texts:
         p.unlink()
+    return path
+
+
+def sup(rows, path):
+    """A picture subtitle (PGS): a small grey box for every line, with the timing of the lines."""
+    import struct
+
+    def seg(kind, at, body=b""):
+        return b"PG" + struct.pack(">IIBH", int(at * 90000), 0, kind, len(body)) + body
+    out, n = b"", 0
+    rle = b"".join(b"\x01" * 60 + b"\x00\x00" for _ in range(20))
+    for a, b, _ in rows:
+        n += 1
+        pcs = struct.pack(">HHBHBBBB", 1280, 720, 0x10, n, 0x80, 0, 0, 1) + struct.pack(">HBBHH", 0, 0, 0, 600, 650)
+        wds = struct.pack(">BBHHHH", 1, 0, 600, 650, 60, 20)
+        pds = struct.pack(">BB", 0, 0) + bytes([1, 180, 128, 128, 255])
+        ods = struct.pack(">HBB", 0, 0, 0xC0) + (len(rle) + 4).to_bytes(3, "big") + struct.pack(">HH", 60, 20) + rle
+        out += seg(0x16, a, pcs) + seg(0x17, a, wds) + seg(0x14, a, pds) + seg(0x15, a, ods) + seg(0x80, a)
+        n += 1
+        out += seg(0x16, b, struct.pack(">HHBHBBBB", 1280, 720, 0x10, n, 0, 0, 0, 0)) + seg(0x17, b, wds) + seg(0x80, b)
+    Path(path).write_bytes(out)
+
+
+def voice(times, minutes, path):
+    """Sound that a speech detector takes for speech, whenever somebody speaks in the timeline."""
+    import wave
+
+    import numpy as np
+    sr = 16000
+    x = np.random.default_rng(0).normal(0, 30, minutes * 60 * sr)
+    for a, b, _ in times:
+        s = np.arange(int(a * sr), int(b * sr)) / sr
+        ph = 2 * np.pi * np.cumsum(130 + 20 * np.sin(2 * np.pi * 3 * s)) / sr
+        v = sum(np.sin(k * ph) / (1 + ((k * 130 - 600) / 300) ** 2 + 0.2 * k ** .5) for k in range(1, 25))
+        x[int(a * sr):int(b * sr)] += 6000 * v * (0.6 + 0.4 * np.sin(2 * np.pi * 4 * s))
+    with wave.open(str(path), "wb") as w:
+        w.setparams((1, 2, sr, 0, "NONE", ""))
+        w.writeframes(np.clip(x, -32000, 32000).astype("<i2").tobytes())
     return path

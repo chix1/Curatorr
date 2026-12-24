@@ -340,3 +340,41 @@ def test_power_cut_between_two_renames(world, go):
     db.put("swap", {"old": str(old), "src": str(p), "final": str(p)})
     work.finish_swap()
     assert p.exists() and not old.exists() and db.get("swap") is None
+
+
+def test_picture_subtitles_prove_the_timing(world, go):
+    """Only PGS inside. A Swedish and an English file next to it, the Swedish one six seconds late."""
+    p = movie(world, 1, "Alpha")
+    sup, out = p.parent / "a.sup", p.parent / "b.mkv"
+    make.sup(EN, sup)
+    subprocess.run(["mkvmerge", "-q", "-o", out, p, "--language", "0:eng", sup], check=True)
+    os.replace(out, p)
+    sup.unlink()
+    world.movies[1]["movieFile"]["size"] = os.path.getsize(p)
+    p.with_suffix(".en.srt").write_text(make.srt(EN), encoding="utf-8")
+    p.with_suffix(".sv.srt").write_text(make.srt(make.cues(T, "sv", loose=True, shift=6)), encoding="utf-8")
+    r = go()["Alpha"]
+    assert r["state"] == "done", (r["reason"], errors())
+    assert subs.compare(text(p.with_suffix(".sv.srt")), EN)["verdict"] == "in_sync" and not facts.read(p)["subtitles"]
+
+
+def test_two_files_that_dont_follow_each_other(world, go):
+    """Nothing inside, and the sound is a tone that says nothing: Curatorr doesn't choose."""
+    p = movie(world, 1, "Alpha")
+    p.with_suffix(".en.srt").write_text(make.srt(EN), encoding="utf-8")
+    late = make.srt(make.cues(T, "sv", loose=True, shift=6))
+    p.with_suffix(".sv.srt").write_text(late, encoding="utf-8")
+    p.with_suffix(".en.hi.srt").write_text(make.srt(SDH), encoding="utf-8")
+    r = go()["Alpha"]
+    assert r["state"] == "needs" and "don't follow each other" in r["reason"]
+    assert p.with_suffix(".sv.srt").read_text() == late and p.with_suffix(".en.hi.srt").exists()
+
+
+def test_the_sound_decides(world, go, tmp_path):
+    """Nothing inside, two files that disagree, and somebody really speaks: the late one is found and synced."""
+    p = movie(world, 1, "Alpha", voice=make.voice(T, 20, tmp_path / "v.wav"))
+    p.with_suffix(".en.srt").write_text(make.srt(EN), encoding="utf-8")
+    p.with_suffix(".sv.srt").write_text(make.srt(make.cues(T, "sv", loose=True, shift=6)), encoding="utf-8")
+    r = go()["Alpha"]
+    assert r["state"] == "done", (r["reason"], errors())
+    assert subs.compare(text(p.with_suffix(".sv.srt")), EN)["verdict"] == "in_sync" and text(p.with_suffix(".en.srt")) == subs.parse(make.srt(EN))

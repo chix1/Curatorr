@@ -202,6 +202,8 @@ def may_remove_embedded(facts, state, need, vaulted, s) -> tuple[list[dict], str
         got = state.get(lang)
         if not got or got["problems"]:
             return [], f"no approved {label(lang)} subtitle yet"
+        if got.get("proof") is False and any(t["image"] and same(t["language"], lang) for t in subs):
+            return [], f"nothing to check the timing of the {label(lang)} subtitle with"
     for t in subs:
         mine = any(same(t["language"], x) for x in s["languages"]) or not t["language"]
         if mine and t["text"] and t["index"] not in vaulted:
