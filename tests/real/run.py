@@ -51,6 +51,9 @@ def until(what, fn, seconds=240):
             last = e
         time.sleep(2)
     try:
+        print("     now", cur("overview").get("now"))
+        for r in cur("files")["rows"]:
+            print("    ", r["state"].ljust(8), (r.get("name") or r.get("title") or "")[:24].ljust(25), "-", r["reason"])
         for e in cur("events")["rows"][:25]:
             print("    ", e["level"][:7].ljust(8), e["program"].ljust(11), (e["name"] or "")[:14].ljust(15), e["text"], (e["detail"] or {}).get("trace", "") if e["level"] == "error" else "")
     except Exception:  # noqa: BLE001
