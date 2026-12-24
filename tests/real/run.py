@@ -31,6 +31,10 @@ def sh(*a, check=True):
 
 def up(name, image, port, config="/config", env=()):
     (LAB / name).mkdir(parents=True, exist_ok=True)
+    for _ in range(5 if "/" in image else 0):          # registries have bad moments
+        if subprocess.run(["docker", "pull", "-q", image], capture_output=True).returncode == 0:
+            break
+        time.sleep(15)
     sh("docker", "run", "-d", "--name", name, "--network", "lab", "-p", f"{port}:{port}", "-e", f"PUID={UID}", "-e", f"PGID={GID}", "-e", "TZ=Etc/UTC",
        *(x for e in env for x in ("-e", e)), "-v", f"{LAB}/{name}:{config}", "-v", f"{LAB}/data:/data", image)
 
