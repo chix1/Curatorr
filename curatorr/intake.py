@@ -199,6 +199,8 @@ def after_change(v, arr, beside: dict):
 def rename(v, arr):
     """The file name may carry sound or languages that aren't in the file any more. The arr's own rename, its own format."""
     kind, id_ = v.kind, v.title["arr_id"]
+    if not arr.get("/api/v3/config/naming").get("renameMovies" if kind == "movie" else "renameEpisodes"):
+        return          # with renaming off, the arr would offer the release's name as the new one
     todo = [x for x in arr.get("/api/v3/rename", **_body(kind, id_)) if x.get("movieFileId" if kind == "movie" else "episodeFileId") == v.file["arr_file_id"]]
     if not todo:
         return

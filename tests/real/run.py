@@ -133,6 +133,8 @@ def main():
     arr(7878, "PUT", "moviefile/bulk", json=[{**mf, "quality": {"quality": q, "revision": {"version": 1, "real": 0, "isRepack": False}}, "releaseGroup": "LABGROUP",
                                               "sceneName": "Night.of.the.Living.Dead.1968.720p.BluRay.x264-LABGROUP"}])
     arr(7878, "PUT", "config/mediamanagement", json={**arr(7878, "GET", "config/mediamanagement"), "autoUnmonitorPreviouslyDownloadedMovies": True})
+    arr(7878, "PUT", "config/naming", json={**arr(7878, "GET", "config/naming"), "renameMovies": True,
+                                            "standardMovieFormat": "{Movie Title} ({Release Year}) {Quality Full}"})
     arr(7878, "POST", "command", json={"name": "RescanMovie", "movieId": movie["id"]})
 
     up("bazarr", "lscr.io/linuxserver/bazarr:latest", 6767)
@@ -163,32 +165,36 @@ def main():
         print("    ", e["level"][:7].ljust(8), e["program"].ljust(11), (e["name"] or "")[:14].ljust(15), e["text"])
     assert [r["state"] for r in rows] == ["done", "done"], [(r["name"], r["state"], r["reason"]) for r in rows]
 
-    new = film.with_suffix(".mkv")
+    new = film.with_name(f"{MOVIE} Bluray-720p.mkv")           # renamed by Radarr, by Radarr's own format
     f = facts.read(new)
     assert not film.exists() and f["title"] == MOVIE and f["tags"]["TMDB"] == "movie/10331", (f["title"], f["tags"])
     assert [a["language"] for a in f["audio"]] == ["en"] and not f["subtitles"]
+    en_srt, sv_srt = (new.with_name(f"{new.stem}.{x}.srt") for x in ("en", "sv"))
     beside = sorted(x.name for x in new.parent.iterdir())
-    assert beside == [f"{MOVIE}.en.srt", f"{MOVIE}.mkv", f"{MOVIE}.sv.srt"], beside
-    assert subs.compare(subs.read(new.with_suffix(".sv.srt")), en)["verdict"] == "in_sync" and subs.hi_share(subs.read(new.with_suffix(".en.srt"))) < 0.015
+    assert beside == sorted([new.name, en_srt.name, sv_srt.name]), beside
+    assert subs.compare(subs.read(sv_srt), en)["verdict"] == "in_sync" and subs.hi_share(subs.read(en_srt)) < 0.015
     m = arr(7878, "GET", f"movie/{movie['id']}")
     assert m["monitored"] and m["movieFile"]["releaseGroup"] == "LABGROUP" and m["movieFile"]["quality"]["quality"]["name"] == "Bluray-720p", m["movieFile"]
     assert m["movieFile"]["sceneName"].endswith("LABGROUP") and m["movieFile"]["path"].endswith(".mkv")
-    e = facts.read(next(episode.parent.glob("*.mkv")))
+    e = facts.read(next(episode.parents[1].rglob("*.mkv")))
     assert e["title"].startswith("Pioneer One - S01E01") and len(e["audio"]) == 1 and not e["subtitles"], (e["title"], e["audio"])
 
     def muxarr_done():
         c = http.get("http://127.0.0.1:8183/api/conversions", headers={"X-Api-Key": KEY}).json()["items"]
         return len([x for x in c if x["state"] == "Completed"]) >= 2 and c
     until("Muxarr took both from Curatorr", muxarr_done, 240)
-    until("Curatorr noticed", lambda: not [1 for e in [1] if len([x for x in cur("events?program=muxarr")["rows"] if "completed" in x["text"]]) < 2], 200)
+    until("Curatorr noticed", lambda: len([x for x in cur("events?program=muxarr")["rows"] if "completed" in x["text"]]) >= 2, 200)
     f = facts.read(new)
     assert f["title"] == MOVIE and f["audio"][0]["name"], f["audio"]
+    assert sorted(x.name for x in new.parent.iterdir()) == beside
     n = cur("events")["rows"][0]["id"]
     cur("do/sync", {})
     time.sleep(60)
     more = [e["text"] for e in cur("events")["rows"] if e["id"] > n]
     assert not [x for x in more if "New file" in x or "Metadata" in x], more
     assert all(r["state"] == "done" for r in cur("files")["rows"])
+    for e in cur("events")["rows"][:12]:
+        print("    ", e["level"][:7].ljust(8), e["program"].ljust(11), (e["name"] or "")[:14].ljust(15), e["text"])
     print("\nEverything is as it should be.")
 
 

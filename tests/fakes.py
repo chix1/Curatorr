@@ -22,7 +22,7 @@ class World:
         self.deleted, self.searches, self.failed, self.conversions, self.releases = [], [], [], [], []
         self.history, self.plex_db, self.next, self.playing, self.muxarr_clears_title = [], {}, 1000, [], False
         self.profile_min = 70
-        self.renames, self.bz_history = {}, []
+        self.renames, self.bz_history, self.renaming = {}, [], True
 
     def add_movie(self, id_, name, year, path, lang="English", tmdb=None, runtime=20, added="2020-01-01T00:00:00Z", **file):
         self.movies[id_] = {
@@ -146,6 +146,8 @@ def serve(world, port=0):
                 return {"id": 1, "status": "completed", "name": b["name"]}
             if p == "/api/v3/command":
                 return []
+            if p == "/api/v3/config/naming":
+                return {"renameMovies": w.renaming}
             if p == "/api/v3/rename":
                 i = int(q["movieId"])
                 return [{"movieFileId": w.movies[i]["movieFile"]["id"], "newPath": w.renames[i]}] if i in w.renames else []
@@ -178,6 +180,8 @@ def serve(world, port=0):
                     for e in es:
                         e["size"] = os.path.getsize(e["path"])
                 return {"id": 1, "status": "completed", "name": b["name"]}
+            if p == "/api/v3/config/naming":
+                return {"renameEpisodes": True}
             if p == "/api/v3/rename":
                 return []
             return None, 404

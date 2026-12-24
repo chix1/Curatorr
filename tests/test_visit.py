@@ -253,6 +253,12 @@ def test_rename_brings_subtitles_along(world, go):
     assert r["state"] == "done" and r["path"] == new and "Alpha (2001) [EN].sv.srt" in beside(new)
 
 
+def test_no_rename_when_radarr_doesnt_rename(world, go):
+    p = movie(world, 1, "Alpha", audio=[("eng", "", ""), ("ger", "", "")], subs=[("eng", "", EN), ("swe", "", SV)])
+    world.renaming, world.renames[1] = False, str(p.with_name("alpha.2001.web-grp.mkv"))
+    assert go()["Alpha"]["path"] == str(p) and p.exists()
+
+
 def test_series(world, go):
     files = [make.film(world.root / "tv" / "Show" / "Season 01" / f"Show S01E0{n}.mkv", subs=[("eng", "", EN), ("swe", "", SV)]) for n in (1, 2)]
     world.add_series(5, "Show", files)
