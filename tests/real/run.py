@@ -89,7 +89,7 @@ def muxarr_profile():
         if not pk and name not in values and notnull and default is None:
             values[name] = "2026-01-01 00:00:00" if "Date" in name else 0 if typ == "INTEGER" else ""
     db.execute(f"INSERT INTO Profile({','.join(values)}) VALUES({','.join('?' * len(values))})", tuple(values.values()))
-    db.execute("INSERT OR REPLACE INTO Config(Id, Value) VALUES('Webhook', ?)", (json.dumps({"DelaySeconds": 5, "AutoQueue": True, "ApiKey": KEY}),))
+    db.execute("UPDATE Config SET Value=? WHERE Id='Webhook'", (json.dumps({"DelaySeconds": 5, "AutoQueue": True, "ApiKey": KEY}),))
     db.commit()
     db.close()
     sh("docker", "start", "muxarr")
