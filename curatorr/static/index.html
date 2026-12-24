@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Curatorr</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<nav id="nav">
+  <a class="brand" href="/"><img src="/static/icon.svg" alt=""><span>Curatorr</span></a>
+  <a href="/" data-p="">Overview</a>
+  <a href="/needs" data-p="needs">Needs you <b id="count"></b></a>
+  <a href="/library" data-p="library">Library</a>
+  <a href="/activity" data-p="activity">Activity</a>
+  <a href="/rules" data-p="rules">Rules</a>
+  <a href="/connections" data-p="connections">Connections</a>
+  <div id="side"></div>
+</nav>
+<main id="main"></main>
+<div id="toast" role="status"></div>
+<dialog id="dlg"></dialog>
+<script src="/static/app.js" type="module"></script>
+</body>
+</html>

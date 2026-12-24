@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>curatorr</Name>
+  <Repository>ghcr.io/chix1/curatorr:latest</Repository>
+  <Registry>https://github.com/chix1/curatorr/pkgs/container/curatorr</Registry>
+  <Network>bridge</Network>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/chix1/curatorr/issues</Support>
+  <Project>https://github.com/chix1/curatorr</Project>
+  <Overview>Finishes your films and series: one normal subtitle per language, only the original sound, right metadata, MKV. Works through Bazarr, Muxarr, Radarr, Sonarr and Plex, at night, and removes nothing before it is certain. Starts in preview and changes nothing until you turn on automatic.</Overview>
+  <Category>MediaApp:Video Tools:Utilities</Category>
+  <WebUI>http://[IP]:[PORT:8622]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/chix1/curatorr/main/unraid/icon.png</Icon>
+  <Config Name="Web page" Target="8622" Default="8622" Mode="tcp" Type="Port" Display="always" Required="true" Mask="false">8622</Config>
+  <Config Name="Media" Target="/data" Default="/mnt/user/data" Mode="rw" Description="The same folder Radarr and Sonarr have" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/data</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/curatorr" Mode="rw" Description="Database and subtitle archive" Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/curatorr</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="Password" Target="CURATORR_PASSWORD" Default="" Description="Puts a password on the web page. Any user name" Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+</Container>

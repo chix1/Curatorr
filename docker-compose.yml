@@ -1,0 +1,13 @@
+services:
+  curatorr:
+    image: ghcr.io/chix1/curatorr:latest
+    container_name: curatorr
+    restart: unless-stopped
+    ports: ["8622:8622"]
+    environment:
+      - PUID=99
+      - PGID=100
+      - TZ=Etc/UTC
+    volumes:
+      - /mnt/user/appdata/curatorr:/config
+      - /mnt/user/data:/data
