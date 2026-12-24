@@ -85,6 +85,8 @@ def language(cues) -> tuple[str | None, float]:
     return norm(lang), count / n
 
 
+# Real, correct translations of the same film lie up to 0.6 s apart: one translator starts a line at the first sound, another at the cut.
+WHOLE, PART = 0.7, 0.9
 FS = 10   # samples per second when two subtitles are laid on top of each other
 
 
@@ -140,12 +142,12 @@ def compare(cues, ref) -> dict:
         parts.append((round(s, 1), round(f, 2)))
     known = [p for p in parts if p]
     out = {"fit": round(fit, 2), "clear": round(clear, 2), "shift": round(shift, 1), "parts": parts}
-    fits = [p for p in known if abs(p[0]) <= 0.5 and p[1] >= 0.3]
+    fits = [p for p in known if abs(p[0]) <= PART and p[1] >= 0.35]
     empty = len(parts) - len(known)
-    if known and len(fits) >= len(known) - (1 if len(known) >= 6 else 0) and empty <= len(parts) // 4 and abs(shift) <= 0.5:
+    if known and len(fits) >= len(known) - (1 if len(known) >= 6 else 0) and empty <= len(parts) // 4 and abs(shift) <= WHOLE:
         out["verdict"] = "in_sync"
-    elif fit >= 0.35 and clear >= 0.12 and abs(shift) > 0.5 and \
-            sum(abs(p[0] - shift) <= 0.5 or abs(shift) > 14 for p in known) >= len(known) - 1:
+    elif fit >= 0.35 and clear >= 0.12 and abs(shift) > WHOLE and \
+            sum(abs(p[0] - shift) <= PART or abs(shift) > 14 for p in known) >= len(known) - 1:
         out["verdict"] = "shifted"
     elif known and sum(p[1] >= 0.35 for p in known) >= max(2, len(known) // 2):
         out["verdict"] = "drifts"

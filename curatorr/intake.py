@@ -5,6 +5,7 @@ import time
 from pathlib import Path
 
 from . import clients, db, paths, rules, settings, sidecars
+from .langs import norm, same
 
 DAY = 86400
 
@@ -31,6 +32,28 @@ def _title(kind, d) -> dict:
     return db.one("SELECT * FROM title WHERE kind=? AND arr_id=?", (kind, d["id"]))
 
 
+def guess(title, d) -> tuple[dict, dict]:
+    """How far a file is, by what Radarr/Sonarr knows about it. Good enough for an overview, and no disk is touched."""
+    mi = d.get("mediaInfo") or {}
+    split = lambda x: {norm(p) for p in re.split(r"[/,|]", x or "") if p.strip()}  # noqa: E731
+    look = {"container": Path(d["path"]).suffix.lstrip(".").lower(), "codec": mi.get("videoCodec"), "hdr": mi.get("videoDynamicRangeType") or ("SDR" if mi else None),
+            "audio": mi.get("audioCodec")}
+    if "x" in (mi.get("resolution") or ""):
+        look["width"], look["height"] = (int(x) for x in mi["resolution"].split("x")[:2])
+    goal = {"guess": True, "mkv": look["container"] == "mkv"}
+    if mi:
+        goal["audio"] = len([x for x in split(mi.get("audioLanguages")) if not same(x, title["original_language"])]) == 0
+        goal["clean"] = not (mi.get("subtitles") or "").strip()
+    return goal, look
+
+
+def left_out(path) -> bool:
+    """In a folder to leave alone, or in a Plex library that isn't chosen."""
+    p = path.replace("\\", "/").lower()
+    return any(p.startswith(x.replace("\\", "/").rstrip("/").lower() + "/") for x in settings.get("exclude")) or \
+        any(f"/{x}/" in p for x in db.get("plex_left_out", []))
+
+
 def _file(title, d, fresh=False, **extra):
     """One file as Radarr/Sonarr describes it. Queued only when it is new or isn't the file Curatorr left behind."""
     arr = {"quality": ((d.get("quality") or {}).get("quality") or {}).get("name"), "group": d.get("releaseGroup"),
@@ -38,11 +61,17 @@ def _file(title, d, fresh=False, **extra):
            "languages": [x["name"] for x in d.get("languages") or [] if x.get("name") not in ("Unknown", None)],
            "score": d.get("customFormatScore"), "edition": d.get("edition") or None}
     s = settings.all_()
-    ignored = int(any(d["path"].startswith(x.rstrip("/") + "/") for x in s["exclude"]))
-    row = {"path": d["path"], "added": d.get("dateAdded"), "arr": arr, "ignored": ignored, **extra}
+    row = {"path": d["path"], "added": d.get("dateAdded"), "arr": arr, **extra}
     old = db.one("SELECT * FROM file WHERE title_id=? AND arr_file_id=?", (title["id"], d["id"]))
     prio = 5 if fresh and s["fresh_right_away"] else 0
     wait = time.time() + s["settle_minutes"] * 60 if fresh else 0
+    goal, look = guess(title, d)
+    if old and old["ignored"] != 1:         # 1 was set by hand, 2 follows from the folder
+        row["ignored"] = 2 if left_out(d["path"]) else 0
+    elif not old:
+        row["ignored"] = 2 if left_out(d["path"]) else 0
+    if not old or not old["facts"]:
+        row.update(goal={**goal, **({"subs": g["subs"]} if old and "subs" in (g := db.js(old["goal"], {})) else {})}, look=look)
     if old:
         if old["seen_size"] and d.get("size") and d["size"] != old["seen_size"] and d["size"] != old["size"]:
             # Somebody else changed it, or Radarr's number is older than Curatorr's work. One look settles it.
@@ -78,7 +107,8 @@ def take_series(d, sonarr, fresh=False):
     t = _title("show", d)
     st = d.get("statistics") or {}
     stamp = f"{st.get('episodeFileCount')}:{st.get('sizeOnDisk')}:{d.get('path')}"
-    if t.get("stamp") == stamp and not fresh:
+    if t.get("stamp") == stamp and not fresh and not db.one(        # new episodes are often called TBA at first
+            "SELECT 1 FROM file WHERE title_id=? AND (ep_title IS NULL OR upper(ep_title) IN ('TBA','TBD')) LIMIT 1", (t["id"],)):
         return False
     files = sonarr.files(d["id"])
     by_file: dict[int, list] = {}
@@ -126,8 +156,37 @@ def sync(step=lambda *a: None):
             if t["arr_id"] not in ids:
                 db.run("DELETE FROM title WHERE id=?", (t["id"],))
         ensure_paths("show")
+    step("asking Bazarr")
+    guess_subtitles()
     db.put("synced", time.time())
     db.notify("library")
+
+
+def guess_subtitles():
+    """For files nobody has looked at yet: which languages Bazarr says there are files for."""
+    bz = clients.client("bazarr")
+    rows = db.q("SELECT f.id, f.goal, f.episode_ids, t.kind, t.arr_id, t.original_language FROM file f JOIN title t ON t.id=f.title_id WHERE f.facts IS NULL")
+    if not bz or not rows:
+        return
+    s = settings.all_()
+    try:
+        films = bz.everything() if any(r["kind"] == "movie" for r in rows) else {}
+        shows: dict = {}
+        for r in rows:
+            goal = db.js(r["goal"], {})
+            if r["kind"] == "movie":
+                have = films.get(r["arr_id"])
+            else:
+                if r["arr_id"] not in shows:
+                    shows[r["arr_id"]] = bz.episodes(r["arr_id"]) if "subs" not in goal else {}
+                have = shows[r["arr_id"]].get((db.js(r["episode_ids"], []) or [None])[0])
+            if have is None:
+                continue
+            need, _ = rules.languages_needed(r, s)
+            goal["subs"] = {x: any(same(x, h) for h in have) for x in need}
+            db.update("file", r["id"], goal=goal)
+    except clients.Problem as e:
+        db.log("bazarr", str(e), "warning")
 
 
 def sync_one(kind, arr_id, fresh=False):
@@ -196,33 +255,47 @@ def after_change(v, arr, beside: dict):
             v.log("curatorr", f"Put {os.path.basename(p)} back after {arr.name.capitalize()} removed it")
 
 
-def rename(v, arr):
-    """The file name may carry sound or languages that aren't in the file any more. The arr's own rename, its own format."""
-    kind, id_ = v.kind, v.title["arr_id"]
+def rename(arr, kind, id_, files: list[dict]):
+    """The file name may carry sound or languages that aren't in the file any more. The arr's own rename, its own format.
+    files: rows of this film or series that changed. Their paths are brought up to date, here and in the database."""
     if not arr.get("/api/v3/config/naming").get("renameMovies" if kind == "movie" else "renameEpisodes"):
         return          # with renaming off, the arr would offer the release's name as the new one
-    todo = [x for x in arr.get("/api/v3/rename", **_body(kind, id_)) if x.get("movieFileId" if kind == "movie" else "episodeFileId") == v.file["arr_file_id"]]
+    ident = "movieFileId" if kind == "movie" else "episodeFileId"
+    offered = {x.get(ident) for x in arr.get("/api/v3/rename", **_body(kind, id_))}
+    todo = [f for f in files if f["arr_file_id"] in offered]
     if not todo:
         return
-    before = {s["path"] for s in sidecars.find(v.path)}
-    old_stem = Path(v.path).stem
-    arr.command("RenameFiles", **_body(kind, id_), files=[v.file["arr_file_id"]])
-    now = next((x for x in _arr_files(arr, kind, id_) if x["id"] == v.file["arr_file_id"]), None)
-    if not now or now["path"] == v.file["path"]:
-        return
-    new = paths.local(now["path"], kind)
-    if not os.path.exists(new):
-        v.log(arr.name, "Renamed the file, but Curatorr can't find it under the new name", "error")
-        return
-    for p in before:            # subtitle files the arr didn't know about don't follow on their own
-        if os.path.exists(p):
-            to = str(Path(new).parent / (Path(new).stem + os.path.basename(p)[len(old_stem):]))
-            if not os.path.exists(to):
+    before = {f["id"]: (video, [x["path"] for x in sidecars.find(video)]) for f in todo if os.path.exists(video := paths.local(f["path"], kind))}
+    arr.command("RenameFiles", **_body(kind, id_), files=[f["arr_file_id"] for f in todo])
+    now = {x["id"]: x["path"] for x in _arr_files(arr, kind, id_)}
+    for f in todo:
+        path = now.get(f["arr_file_id"])
+        if not path or path == f["path"] or f["id"] not in before:
+            continue
+        new, (video, beside) = paths.local(path, kind), before[f["id"]]
+        if not os.path.exists(new):
+            db.log(arr.name, "Renamed the file, but Curatorr can't find it under the new name", "error", file=f)
+            continue
+        for p in beside:            # subtitle files the arr didn't know about don't follow on their own
+            to = str(Path(new).parent / (Path(new).stem + os.path.basename(p)[len(Path(video).stem):]))
+            if os.path.exists(p) and not os.path.exists(to):
                 os.replace(p, to)
-    v.path = new
-    v.file["path"] = now["path"]
-    db.update("file", v.file["id"], path=now["path"])
-    v.log(arr.name, f"Renamed to {os.path.basename(new)}", "success")
+        f["path"] = path
+        db.update("file", f["id"], path=path)
+        db.log(arr.name, f"Renamed to {os.path.basename(new)}", "success", file=f)
+
+
+def close_series(title, file_ids):
+    """The end of a round of episodes: Sonarr reads the series again and renames, once for all of them."""
+    arr = clients.client("sonarr")
+    files = [f for i in file_ids if (f := db.one("SELECT * FROM file WHERE id=?", (i,)))]
+    if not arr or not files:
+        return files
+    arr.command("RescanSeries", wait=600, seriesId=title["arr_id"])
+    db.log("sonarr", f"Sonarr read the series again after {len(files)} episode{'s' if len(files) > 1 else ''}", title=title)
+    if settings.get("rename_after"):
+        rename(arr, "show", title["arr_id"], files)
+    return files
 
 
 # ---- Plex ----------------------------------------------------------------------------------------------------------
@@ -241,7 +314,30 @@ def _tail(path):
 
 def _plex_libraries(plex):
     chosen = settings.get("plex_libraries")
-    return [x for x in plex.sections() if not chosen or x["key"] in chosen or x["title"] in chosen]
+    return [x for x in plex.sections() if not chosen or x["key"] in chosen]
+
+
+def plex_choice():
+    """Folders of the Plex libraries that aren't chosen. Their files are left alone altogether."""
+    plex, chosen = clients.client("plex"), settings.get("plex_libraries")
+    out = []
+    if plex and chosen:
+        keep = [loc["path"] for x in plex.sections() if x["key"] in chosen for loc in x.get("Location", [])]
+        for x in plex.sections():
+            if x["key"] not in chosen:
+                out += [_folder(loc["path"]) for loc in x.get("Location", []) if loc["path"] not in keep]
+    if out != db.get("plex_left_out", []):
+        db.put("plex_left_out", out)
+        for f in db.q("SELECT id, path, ignored FROM file WHERE ignored!=1"):
+            want = 2 if left_out(f["path"]) else 0
+            if want != f["ignored"]:
+                db.run("UPDATE file SET ignored=? WHERE id=?", (want, f["id"]))
+        db.notify("library")
+
+
+def _folder(path):
+    """Plex may see the library under another root, so the last two folders have to do."""
+    return "/".join(path.replace("\\", "/").strip("/").lower().split("/")[-2:])
 
 
 def match_plex(step=lambda *a: None):
@@ -249,6 +345,7 @@ def match_plex(step=lambda *a: None):
     plex = clients.client("plex")
     if not plex:
         return
+    plex_choice()
     auto = settings.get("mode") == "auto" and settings.get("plex_match")
     films = {_tail(r["path"]): r["id"] for r in db.q("SELECT t.id, f.path FROM file f JOIN title t ON t.id=f.title_id WHERE t.kind='movie'")}
     shows = {t["folder"].replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].lower(): t["id"] for t in db.q("SELECT id, folder FROM title WHERE kind='show'") if t["folder"]}

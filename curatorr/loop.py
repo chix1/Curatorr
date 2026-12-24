@@ -92,6 +92,23 @@ def visit(f, force=False, for_real=False):
     return state
 
 
+def close_series(but=None):
+    """Series whose episodes are done for now: read again by Sonarr once, and then handed to Muxarr."""
+    due = db.get("series_due", {})
+    for tid in [t for t in due if t != str(but)]:
+        ids = due.pop(tid)
+        db.put("series_due", due)
+        t = db.one("SELECT * FROM title WHERE id=?", (int(tid),))
+        if not t:
+            continue
+        set_now(title=t["name"], poster=t["poster"], step="Sonarr reads the series again", since=time.time(), pct=None)
+        files = intake.close_series(t, ids)
+        mux = clients.client("muxarr")
+        for f in files if mux and settings.get("muxarr_after") else []:
+            Visit(f["id"]).hand_to_muxarr(mux)
+        set_now()
+
+
 def follow_up():
     """Files Muxarr was given: when it is done with one, its state is read again."""
     handed, mux = db.get("handed", {}), clients.client("muxarr")
@@ -142,6 +159,9 @@ def watch_bazarr(mine=None):
             f = db.one("SELECT f.* FROM file f JOIN title t ON t.id=f.title_id WHERE t.kind='movie' AND t.arr_id=?", (id_,)) if kind == "movie" else \
                 db.one("SELECT f.* FROM file f, json_each(f.episode_ids) j WHERE j.value=?", (id_,))
             memo = db.js(f["memo"], {}) if f else {}
+            if f and f["state"] in ("waiting", "needs") and lang in memo.get("missing_since", {}):
+                db.update("file", f["id"], state="queued", reason="Bazarr found something", actions=[], next_at=0)
+                continue
             if lang in memo.get("approved", {}) and lang not in memo.get("touched", []):
                 memo["touched"] = [*memo.get("touched", []), lang]
                 db.update("file", f["id"], memo=memo, state="queued", reason="Bazarr touched an approved subtitle", next_at=0)
@@ -149,6 +169,14 @@ def watch_bazarr(mine=None):
         return
     if now or (seen is None and not mine and answered):
         db.put("bazarr_seen", list(dict.fromkeys([*now, *(seen or [])]))[:1500])
+
+
+def nights_left() -> int | None:
+    """How many more nights at the pace so far. None until there is a pace."""
+    left = db.one("SELECT count(*) n FROM file WHERE ignored=0 AND state='queued'")["n"]
+    rows = db.q("SELECT count(*) n FROM file WHERE visited>? GROUP BY date(visited - 43200, 'unixepoch', 'localtime') ORDER BY n DESC", (time.time() - 7 * DAY,))
+    done = [r["n"] for r in rows if r["n"] >= 10]
+    return max(1, round(left / (sum(done) / len(done)))) if left and done else None
 
 
 def recheck():
@@ -163,7 +191,7 @@ def recheck():
         a = rules.audio(fx, t["original_language"], f["arr"].get("languages") or [], s)
         goal = db.js(f["goal"], {})
         need, _ = rules.languages_needed(t, s)
-        if [x for x in meta if x["how"] != "cut-only" and x["field"] not in given_up] or a["drop"] or (fx["subtitles"] and s["remove_embedded"]) or \
+        if [x for x in meta if x["how"] not in ("cut-only", "stream-later") and x["field"] not in given_up] or a["drop"] or (fx["subtitles"] and s["remove_embedded"]) or \
                 (fx["container"] != "mkv" and s["to_mkv"]) or any(not goal.get("subs", {}).get(x) for x in need):
             db.update("file", f["id"], state="queued", reason="the rules changed", next_at=0)
             n += 1
@@ -172,6 +200,33 @@ def recheck():
     if n:
         db.log("curatorr", f"{n} finished files don't meet the new rules and are queued")
     db.notify("library")
+
+
+def watch_downloads():
+    """Files that still play stay until their replacement is downloaded. Then they make room for it."""
+    due = db.get("swaps_due", [])
+    left = []
+    for d in due:
+        f = db.one("SELECT f.*, t.kind, t.arr_id FROM file f JOIN title t ON t.id=f.title_id WHERE f.id=?", (d["file_id"],))
+        if not f or f["arr_file_id"] != d["arr_file_id"]:
+            continue                                                  # it is already replaced
+        arr = clients.arr_for(f["kind"])
+        ids = [f["arr_id"]] if f["kind"] == "movie" else db.js(f["episode_ids"], [])
+        rows = [r for r in arr.get("/api/v3/queue", pageSize=1000)["records"]
+                if r.get("movieId" if f["kind"] == "movie" else "episodeId") in ids and replace.plain(r.get("title")) == replace.plain(d["release"])]
+        if any(r.get("status") == "completed" and r.get("trackedDownloadState") in ("importBlocked", "importPending") for r in rows):
+            v = Visit(f["id"])
+            if v.path and os.path.exists(v.path):
+                v.secure_sidecars()
+            arr.call("DELETE", f"/api/v3/{'moviefile' if f['kind'] == 'movie' else 'episodefile'}/{f['arr_file_id']}")
+            db.log(arr.name, f"{d['release']} is downloaded, the old file made room for it", "success", file=f)
+            continue
+        if not rows and time.time() - d["ts"] > DAY:
+            db.update("file", f["id"], state="queued", reason=None, next_at=0)
+            db.log(arr.name, f"{d['release']} never came. The file stays", "warning", file=f)
+            continue
+        left.append(d)
+    db.put("swaps_due", left)
 
 
 def _task(name, args):
@@ -192,6 +247,7 @@ def _task(name, args):
             db.update("title", t["id"], match={**m, "state": "ask", "tried": True})
         db.notify("library")
     elif name == "recheck":
+        intake.plex_choice()
         recheck()
     elif name == "visit":
         f = db.one("SELECT * FROM file WHERE id=?", args[:1])
@@ -207,8 +263,10 @@ def _task(name, args):
             if v.path and os.path.exists(v.path):
                 v.auto = True
                 v.secure_sidecars()
-            replace.start(fid, why, step=_step)
-            db.update("file", fid, state="waiting", reason="a new copy is on its way", next_at=time.time() + DAY, actions=[])
+            replace.start(fid, why.split(". ")[0], step=_step)
+            kept = any(d["file_id"] == fid for d in db.get("swaps_due", []))
+            db.update("file", fid, state="waiting", next_at=time.time() + 3 * DAY, actions=[],
+                      reason="another copy is being downloaded, this one stays until it is here" if kept else "a new copy is on its way")
         except (Ask, Later) as e:
             db.update("file", fid, state="needs", reason=e.reason, actions=getattr(e, "actions", ["replace", "fine"]))
         db.notify("file", fid)
@@ -246,7 +304,7 @@ def _round() -> bool:
         _task(name, args)
         return True
     now = time.time()
-    if settings.connections() and now - max(db.get("synced", 0), db.get("sync_tried", 0)) > 6 * 3600:
+    if settings.connections() and now - db.get("synced", 0) > 6 * 3600 and now - db.get("sync_tried", 0) > 900:
         db.put("sync_tried", now)
         add("sync")
         return True
@@ -254,8 +312,12 @@ def _round() -> bool:
         db.put("match_tried", now)
         add("match")
         return True
+    if db.get("swaps_due") and now - status.get("downloads", 0) > 120:
+        status["downloads"] = now
+        watch_downloads()
     if now - db.get("swept", 0) > DAY:
         db.put("swept", now)
+        recheck()           # names, years and ids change in Radarr and Sonarr too
         db.run("DELETE FROM event WHERE ts<?", (now - 120 * DAY,))
         db.run("DELETE FROM tried WHERE ts<?", (now - 400 * DAY,))
     if now - status.get("watched", 0) > 3600 and db.get("synced"):
@@ -265,6 +327,8 @@ def _round() -> bool:
         status["followed"] = now
         follow_up()
     f = pick()
+    if db.get("series_due"):
+        close_series(but=f["title_id"] if f else None)
     if not f:
         return False
     visit(f)
@@ -281,7 +345,7 @@ def start():
 def stop():
     _quit.set()
     _wake.set()
-    tools.stop()
+    tools.close()
     if _thread:
         _thread.join(15)
     tools.clear_stop()

@@ -80,6 +80,7 @@ td .poster{width:2.1rem} td:has(button){white-space:nowrap;text-align:right;padd
 .chips{display:flex;gap:.3rem;flex-wrap:wrap}
 .chip{font-size:.78rem;border-radius:.35rem;padding:.08rem .45rem;border:1px solid var(--line);color:var(--faint)}
 .chip.ok{color:var(--good);border-color:#2b4a3a} .chip.no{color:var(--ask);border-color:#55431f}
+.chips.guess .chip{border-style:dashed;opacity:.75}
 .state{display:inline-flex;gap:.5rem;align-items:center;white-space:nowrap}
 .gone td{color:var(--faint)} .gone td:first-child{text-decoration:line-through}
 

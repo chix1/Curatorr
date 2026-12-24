@@ -22,6 +22,7 @@ class World:
         self.deleted, self.searches, self.failed, self.conversions, self.releases = [], [], [], [], []
         self.history, self.plex_db, self.next, self.playing, self.muxarr_clears_title = [], {}, 1000, [], False
         self.profile_min = 70
+        self.queue, self.grabbed = [], []
         self.renames, self.bz_history, self.renaming = {}, [], True
 
     def add_movie(self, id_, name, year, path, lang="English", tmdb=None, runtime=20, added="2020-01-01T00:00:00Z", **file):
@@ -151,8 +152,13 @@ def serve(world, port=0):
             if p == "/api/v3/rename":
                 i = int(q["movieId"])
                 return [{"movieFileId": w.movies[i]["movieFile"]["id"], "newPath": w.renames[i]}] if i in w.renames else []
+            if p == "/api/v3/release" and m == "POST":
+                w.grabbed.append(b)
+                return {}
             if p == "/api/v3/release":
                 return w.releases
+            if p == "/api/v3/queue":
+                return {"records": w.queue}
             if p == "/api/v3/history/movie":
                 return w.history
             if x := re.fullmatch(r"/api/v3/history/failed/(\d+)", p):
@@ -175,7 +181,10 @@ def serve(world, port=0):
             if p == "/api/v3/episode":
                 return [{"id": e["id"], "episodeFileId": e["id"], "episodeNumber": e["n"], "seasonNumber": 1, "title": f"Part {e['n']}", "monitored": True,
                          "runtime": 20} for e in w.episodes[int(q["seriesId"])]]
+            if p == "/api/v3/queue":
+                return {"records": []}
             if p == "/api/v3/command":
+                w.searches.append(b)
                 for es in w.episodes.values():
                     for e in es:
                         e["size"] = os.path.getsize(e["path"])
@@ -195,9 +204,13 @@ def serve(world, port=0):
             if p == "/api/system/jobs":
                 return {"data": []}
             if p == "/api/movies" and m == "GET":
+                if "radarrid[]" not in q:
+                    return {"data": [{"radarrId": i, "subtitles": w.bz_subs("movie", i)[1]} for i in w.movies]}
                 i = int(q["radarrid[]"])
                 return {"data": [{"radarrId": i, "subtitles": w.bz_subs("movie", i)[1]}] if i in w.movies else []}
             if p == "/api/episodes" and m == "GET":
+                if "seriesid[]" in q:
+                    return {"data": [{"sonarrEpisodeId": e["id"], "subtitles": w.bz_subs("episode", e["id"])[1]} for e in w.episodes[int(q["seriesid[]"])]]}
                 return {"data": [{"subtitles": w.bz_subs("episode", int(q["episodeid[]"]))[1]}]}
             if p.endswith("/history"):
                 return {"data": list(reversed(w.bz_history)) if "movies" in p else []}
@@ -211,6 +224,8 @@ def serve(world, port=0):
                 if o:
                     Path(sidecars.name_for(w.bz_subs(kind, i)[0], q["language"])).write_text(o["text"], encoding="utf-8")
                 return None
+            if p == "/api/providers/episodes" and m == "GET":
+                return {"data": []}
             if p == "/api/providers/movies" and m == "GET":
                 return {"data": [{"provider": "prov", "subtitle": str(k), "url": f"u{k}", "language": o["language"], "score": o["score"], "forced": "False",
                                   "hearing_impaired": "False"} for k, o in enumerate(w.offers.get(int(q["radarrid"]), []))]}

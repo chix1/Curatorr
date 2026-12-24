@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS file(
   facts TEXT, plan TEXT, goal TEXT,
   state TEXT DEFAULT 'queued', reason TEXT, actions TEXT, next_at REAL DEFAULT 0, priority INTEGER DEFAULT 0,
   rules INTEGER DEFAULT 0, tries INTEGER DEFAULT 0, visited REAL, updated REAL, ignored INTEGER DEFAULT 0,
-  memo TEXT DEFAULT '{}', UNIQUE(title_id, arr_file_id));
+  memo TEXT DEFAULT '{}', flags TEXT, look TEXT, UNIQUE(title_id, arr_file_id));
 CREATE INDEX IF NOT EXISTS file_state ON file(state, next_at);
 CREATE TABLE IF NOT EXISTS vault(
   id INTEGER PRIMARY KEY, owner TEXT, lang TEXT, role TEXT, origin TEXT, codec TEXT, sha TEXT, path TEXT,
@@ -49,6 +49,10 @@ def con() -> sqlite3.Connection:
             _con.execute("PRAGMA journal_mode=WAL")
             _con.execute("PRAGMA foreign_keys=ON")
             _con.executescript(SCHEMA)
+            have = {r[1] for r in _con.execute("PRAGMA table_info(file)")}
+            for col in ("flags", "look"):
+                if col not in have:
+                    _con.execute(f"ALTER TABLE file ADD COLUMN {col} TEXT")
         return _con
 
 

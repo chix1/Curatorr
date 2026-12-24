@@ -36,15 +36,17 @@ function when(ts) {
 const state = s => `<span class="state"><i class="dot s-${esc(s)}"></i>${STATES[s] || esc(s)}</span>`;
 function chips(g, langs) {
   if (!g || g.mkv === undefined) return '';
+  const known = k => g[k] !== undefined;
   const c = (ok, t) => `<span class="chip ${ok ? 'ok' : 'no'}">${t}</span>`;
-  return `<div class="chips">${c(g.mkv, 'MKV')}${c(g.audio, 'Audio')}${langs.filter(l => g.subs && l in g.subs).map(l => c(g.subs[l], l.toUpperCase())).join('')}${c(g.clean, 'Clean')}${c(g.metadata, 'Metadata')}</div>`;
+  return `<div class="chips${g.guess ? ' guess' : ''}"${g.guess ? ' title="By what Radarr, Sonarr and Bazarr say"' : ''}>${c(g.mkv, 'MKV')}${known('audio') ? c(g.audio, 'Audio') : ''}${langs.filter(l => g.subs && l in g.subs).map(l => c(g.subs[l], l.toUpperCase())).join('')}${known('clean') ? c(g.clean, 'Clean') : ''}${known('metadata') ? c(g.metadata, 'Metadata') : ''}</div>`;
 }
 
 let over = null;
 async function side() {
   over = await api('overview');
   $('#count').textContent = over.needs ? nf.format(over.needs) : '';
-  $('#side').innerHTML = `<div>${over.paused ? 'Paused' : over.mode === 'preview' ? 'Preview: nothing is changed' : over.in_window ? 'Automatic' : `Works ${esc(over.window[0])}–${esc(over.window[1])}`}</div>`;
+  $('#worth').textContent = over.worth ? nf.format(over.worth) : '';
+  $('#side').innerHTML = `<div>${over.paused ? 'Paused' : over.mode === 'preview' ? 'Preview: nothing is changed' : over.in_window ? 'Automatic' : `Works ${esc(over.window[0])}–${esc(over.window[1])}`}</div>${over.nights && !over.paused ? `<div>${over.nights === 1 ? 'One more night' : `About ${nf.format(over.nights)} more nights`}</div>` : ''}`;
 }
 
 // ---- overview
@@ -56,7 +58,7 @@ async function overview() {
   const latest = await api('events?level=success');
   const notes = [];
   if (o.paused) notes.push(`<div class="note bad"><p>${esc(o.paused)}</p><button class="main" data-do="resume">Continue</button></div>`);
-  if (o.mode === 'preview') notes.push(`<div class="note plan"><p>Preview. Curatorr reads files and shows what it would do, and changes nothing.</p><button class="main" data-mode="auto">Turn on automatic</button></div>`);
+  if (o.mode === 'preview') notes.push(`<div class="note plan"><p>Preview. Curatorr reads files, shows what it would do, and copies the subtitle files it finds to its archive. Nothing in the library changes.</p><button class="main" data-mode="auto">Turn on automatic</button></div>`);
   main.innerHTML = `
   <div class="top"><h1>${nf.format(o.states.done || 0)} of ${nf.format(o.total)} files are finished</h1><span class="sp"></span>
     ${o.paused ? '' : '<button data-do="pause">Pause</button>'}<button data-do="sync">Look for changes</button></div>
@@ -65,10 +67,11 @@ async function overview() {
   <div class="keys">${order.filter(s => o.states[s]).map(s => `<a href="${s === 'needs' ? '/needs' : '/library?state=' + s}"><i class="dot s-${s}"></i><b class="num">${nf.format(o.states[s])}</b>${STATES[s]}</a>`).join('')}</div>
   <section class="panel"><div class="now" id="now"></div></section>
   <div class="grid home">
-    <section class="panel"><h2>The goal, file by file</h2>${o.seen ? GOALS(o).map(([k, t]) => {
-      const n = o.goals[k], p = n / o.seen * 100;
-      return `<a class="goal" href="/library?missing=${k}"><span>${t}</span><span class="bar"><i style="width:${p}%"></i></span><span class="dim num">${o.seen - n ? nf.format(o.seen - n) + ' left' : ''}</span><span class="num">${p === 100 ? 100 : Math.floor(p)}%</span></a>`;
-    }).join('') : '<p class="dim">No file has been read yet.</p>'}</section>
+    <section class="panel"><h2>The goal, file by file</h2>${Object.values(o.goals).some(g => g[1]) ? GOALS(o).map(([k, t]) => {
+      const [n, of] = o.goals[k]; if (!of) return `<div class="goal faint"><span>${t}</span><span class="bar"></span><span></span><span class="small">not read</span></div>`;
+      const p = n / of * 100;
+      return `<a class="goal" href="/library?missing=${k}"><span>${t}</span><span class="bar"><i style="width:${p}%"></i></span><span class="dim num">${of - n ? nf.format(of - n) + ' left' : ''}</span><span class="num">${p === 100 ? 100 : Math.floor(p)}%</span></a>`;
+    }).join('') : '<p class="dim">Nothing is known yet.</p>'}${o.guessed ? `<p class="faint small" style="margin-top:.8rem">${nf.format(o.guessed)} files are counted by what Radarr, Sonarr and Bazarr say, until they have been read.</p>` : ''}</section>
     <div class="side"><section class="panel"><h2>Waiting for</h2>${o.waiting.length ? `<dl>${o.waiting.map(w => `<dt class="num">${nf.format(w.n)}</dt><dd>${esc(cap(w.reason))}</dd>`).join('')}</dl>` : '<p class="dim">Nothing.</p>'}</section>
     <section class="panel"><h2>Kept and saved</h2><dl><dt class="num">${nf.format(o.archive)}</dt><dd>subtitles in the archive</dd><dt class="num">${size(o.saved) || '0 GB'}</dt><dd>less on the disks</dd>
       ${o.match.ok ? `<dt class="num">${nf.format(o.match.ok)}</dt><dd>titles match in Plex</dd>` : ''}${o.only_plex ? `<dt class="num">${nf.format(o.only_plex)}</dt><dd>only in Plex, left alone</dd>` : ''}</dl></section></div>
@@ -88,13 +91,25 @@ function now(n) {
     <div class="bar ${n.pct == null ? 'run' : ''}"><i style="width:${n.pct ?? 30}%"></i></div></div>${n.file_id ? '<button data-do="stop">Stop this one</button>' : ''}`;
 }
 
+// Episodes of one series with the same question are one card, answered once.
+function bundle(files, why) {
+  const out = new Map();
+  for (const f of files) { const k = f.kind === 'show' ? f.title_id + '|' + why(f) : 'f' + f.id; out.has(k) ? out.get(k).push(f) : out.set(k, [f]); }
+  return [...out.values()];
+}
+function cardOf(fs, why, buttons) {
+  const f = fs[0], href = fs.length > 1 ? '/library?q=' + encodeURIComponent(f.name) : '/file/' + f.id;
+  const label = fs.length > 1 ? `${fs.length} episodes` : code(f);
+  return `<article class="card" data-ids="${fs.map(x => x.id).join(',')}"><a href="${href}">${poster(f)}</a><div class="body"><a href="${href}"><b>${esc(f.name)}</b> <span class="dim">${esc(label)}</span></a><p class="why small">${esc(cap(why(f)))}</p><div class="acts">${buttons.map(([a, t], i) => `<button class="${i ? '' : 'main'}" data-act="${a}" data-card>${t}</button>`).join('')}</div></div></article>`;
+}
+
 // ---- needs you
 async function needs() {
   const d = await api('needs'); await side();
   const groups = {};
   for (const f of d.files) (groups[f.reason.replace(/^(broken).*/, 'Broken files').replace(/\d+/g, '#')] ??= []).push(f);
   const card = (r, why, acts, href) => `<article class="card"><a href="${href}">${poster(r)}</a><div class="body"><a href="${href}"><b>${esc(r.name)}</b> <span class="dim">${esc(code(r))}</span></a><p class="why small">${esc(cap(why))}</p><div class="acts">${acts}</div></div></article>`;
-  const fileCard = f => card(f, f.reason, (f.actions || []).map((a, i) => `<button class="${i === 0 ? 'main' : ''}" data-file="${f.id}" data-act="${a}">${ACTS[a]}</button>`).join(''), '/file/' + f.id);
+  const cards = fs => bundle(fs, f => f.reason).map(b => cardOf(b, f => f.reason, (b[0].actions || []).map(a => [a, ACTS[a]]))).join('');
   const title = fs => fs[0].reason.startsWith('broken') ? 'Broken files' : cap(fs[0].reason);
   const list = Object.entries(groups).filter(g => g[1].length > 1).sort((a, b) => b[1].length - a[1].length).map(([k, fs]) => [k, fs, title(fs)]);
   const single = Object.values(groups).filter(fs => fs.length === 1).flat();
@@ -102,9 +117,20 @@ async function needs() {
   main.innerHTML = `<div class="top"><h1>${d.files.length + d.matches.length ? 'Needs you' : 'Nothing needs you'}</h1></div>
   ${d.matches.length ? `<div class="group"><h2>Plex and Radarr/Sonarr disagree</h2><span class="dim num">${d.matches.length}</span></div><div class="cards">${d.matches.map(t => card(t, t.match.why || `Plex: ${t.match.plex} (${t.match.plex_year || '?'})`,
     `<button class="main" data-title="${t.title_id}" data-act="match">Use ${t.kind === 'movie' ? 'Radarr' : 'Sonarr'}’s</button><button data-title="${t.title_id}" data-act="leave">Plex is right</button>`, '/library?q=' + encodeURIComponent(t.name))).join('')}</div>` : ''}
-  ${list.map(([k, fs, t]) => `<div class="group"><h2>${esc(t)}</h2><span class="dim num">${fs.length}</span>${k ? (fs[0].actions || []).filter(a => a !== 'replace').map(a => `<button data-all="${esc(k)}" data-act="${a}">${ACTS[a]}, all ${fs.length}</button>`).join('') : ''}</div><div class="cards">${fs.map(fileCard).join('')}</div>`).join('')}
+  ${list.map(([k, fs, t]) => `<div class="group"><h2>${esc(t)}</h2><span class="dim num">${fs.length}</span>${k ? (fs[0].actions || []).filter(a => a !== 'replace').map(a => `<button data-all="${esc(k)}" data-act="${a}">${ACTS[a]}, all ${fs.length}</button>`).join('') : ''}</div><div class="cards">${cards(fs)}</div>`).join('')}
   ${!d.files.length && !d.matches.length ? '<p class="empty">Curatorr puts things here only when it can’t decide by itself.</p>' : ''}
   ${d.only_plex.n ? `<div class="group"><h2>Only in Plex, left alone</h2><span class="dim num">${d.only_plex.n}</span></div><div class="panel"><p class="dim">${d.only_plex.some.slice(0, 80).map(x => esc(x.title) + (x.year ? ` (${x.year})` : '') + (x.edition ? `, ${esc(x.edition)}` : '')).join(' · ')}</p></div>` : ''}`;
+  main._groups = groups;
+}
+
+// ---- could be better
+async function worth() {
+  if (!over) await side();
+  const d = await api('worth'), groups = {};
+  const kind = f => f.flags[0].text.replace(/ ?\(.*\)|\d+/g, '').trim();
+  for (const f of d.files) (groups[kind(f)] ??= []).push(f);
+  main.innerHTML = `<div class="top"><h1>Could be better</h1><span class="dim num">${nf.format(d.files.length)} ${d.files.length === 1 ? 'file' : 'files'}</span></div><p class="dim">They work, and nothing waits for you here. Another copy is fetched by Radarr’s and Sonarr’s rules, and the old one stays until it has arrived.</p>
+  ${Object.entries(groups).sort((a, b) => b[1].length - a[1].length).map(([k, fs]) => `<div class="group"><h2>${esc(cap(k))}</h2><span class="dim num">${fs.length}</span><button data-all="${esc(k)}" data-act="good">All of these are fine</button></div><div class="cards">${bundle(fs, f => f.flags[0].text).slice(0, 60).map(b => cardOf(b, f => f.flags.map(x => x.text).join(', '), b.length > 1 ? [['good', 'It’s fine']] : [['replace', 'Get another copy'], ['good', 'It’s fine']])).join('')}</div>`).join('')}${d.files.length ? '' : '<p class="empty">Nothing here.</p>'}`;
   main._groups = groups;
 }
 
@@ -152,7 +178,7 @@ async function file(id) {
     ...x.subtitles.map(s => `<tr><td>Subtitle</td><td>${lang(s.language)}</td><td>${s.text ? 'Text' : 'Picture'}</td><td class="dim">${[s.name, s.hi && 'SDH', s.forced && 'forced', s.count && s.count + ' lines'].filter(Boolean).map(esc).join(', ')}</td></tr>`)].join('') : '';
   const m = v?.mastering, fact = (k, val) => val ? `<dt>${k}</dt><dd>${val}</dd>` : '';
   main.innerHTML = `<div class="head">${poster(t)}<div><h1>${esc(t.name)} <span class="faint">${esc(code(r))}</span></h1><p class="dim">${esc(f.ep_title || '')}</p>
-    <div class="top" style="margin:.8rem 0">${state(f.state)}<span class="dim">${esc(cap(f.reason))}</span></div>${chips(f.goal, over.languages)}
+    <div class="top" style="margin:.8rem 0">${state(f.state)}<span class="dim">${esc(cap(f.reason))}</span></div>${chips(f.goal, over.languages)}${f.flags?.length ? `<p class="why small" style="margin-top:.5rem">${esc(cap(f.flags.map(x => x.text).join(', ')))}</p>` : ''}
     <div class="top" style="margin:1rem 0 0">${(f.actions || []).map((a, i) => `<button class="${i ? '' : 'main'}" data-file="${f.id}" data-act="${a}">${ACTS[a]}</button>`).join('')}${over.mode === 'preview' ? `<button class="main" data-file="${f.id}" data-act="real">Do this one for real</button><button data-file="${f.id}" data-act="now">Look again</button>` : `<button data-file="${f.id}" data-act="now">Do it now</button>`}
     ${(f.actions || []).includes('replace') ? '' : `<button data-file="${f.id}" data-act="replace">Get another copy</button>`}<button data-file="${f.id}" data-act="leave">Leave this file alone</button></div></div></div>
   <div class="grid two">
@@ -199,17 +225,18 @@ const RULES = [
   ['Sound', [['audio_original_only', 'Only the original language', 'Dubs, commentary and descriptions go, once the original is certain']]],
   ['Metadata', [
     ['to_mkv', 'Everything in MKV'], ['write_title', 'Title', 'Film (year), or Series - S01E02 - Name'], ['write_tags', 'Tags', 'Only year and ids. Everything else is cleared'],
-    ['write_colour', 'Colour and HDR', 'Written from what the picture itself says'], ['rename_after', 'Let Radarr and Sonarr rename', 'When the name says something that isn’t in the file any more'],
+    ['write_colour', 'Colour and HDR', 'Written from what the picture itself says'], ['colour_rewrite', 'Rewrite files that only lack SDR colour', 'Off: it goes along when a file is rewritten anyway. On: many big files are rewritten for one field'], ['rename_after', 'Let Radarr and Sonarr rename', 'When the name says something that isn’t in the file any more'],
     ['muxarr_after', 'Hand finished files to Muxarr', 'It cleans the track names']]],
-  ['Plex', [['plex_match', 'Correct wrong matches', 'By Radarr’s and Sonarr’s ids. Editions are left alone']]],
+  ['Plex', [['plex_match', 'Correct wrong matches', 'By Radarr’s and Sonarr’s ids. Editions are left alone'], ['plex_libraries', 'Libraries', 'The others are left alone altogether, files too', 'plex']]],
   ['Bad files', [
     ['replace_broken', 'Replace broken files', 'Blocks the release and searches by Radarr’s and Sonarr’s own rules'], ['replacements_per_day', 'At most per day', '', 'num', 1, 50],
     ['unwanted_hdr', 'HDR to list', '', {dv5: 'Dolby Vision without HDR10', dv7: 'Dolby Vision profile 7', hlg: 'HLG'}, 'many'],
     ['unwanted_audio', 'Sound to list', 'Codec names', 'words'], ['unwanted_video', 'Video to list', 'Codec names', 'words'], ['exclude', 'Folders to leave alone', 'The way Radarr or Sonarr writes them', 'words']]],
 ];
 async function rules() {
-  const {settings: s} = await api('settings');
+  const [{settings: s}, libs] = await Promise.all([api('settings'), api('plex/libraries').catch(() => [])]);
   const input = ([k, , , type, a, b]) => {
+    if (type === 'plex') return libs.length ? `<div class="chips" style="max-width:18rem;justify-content:end">${libs.map(l => `<label class="small"><input type="checkbox" data-plex value="${esc(l.key)}" ${!s[k].length || s[k].includes(l.key) ? 'checked' : ''}> ${esc(l.title)}</label>`).join('')}</div>` : '<span class="dim small">Plex isn’t connected</span>';
     if (type === 'time') return `<input type="time" data-set="${k}" value="${esc(s[k])}">`;
     if (type === 'num') return `<input type="number" data-set="${k}" value="${esc(s[k])}" min="${a}" max="${b}">`;
     if (type === 'words' || type === 'langs') return `<input data-set="${k}" data-words value="${esc(s[k].join(', '))}">`;
@@ -221,6 +248,7 @@ async function rules() {
   <div class="rules">${RULES.map(([h, rs]) => `<section class="panel"><h2>${h}</h2>${rs.map(r => `<div class="rule"><div><label for="r-${r[0]}">${r[1]}</label>${r[2] ? `<div class="small dim">${r[2]}</div>` : ''}</div>${input(r).replace('data-set', `id="r-${r[0]}" data-set`)}</div>`).join('')}</section>`).join('')}</div>`;
   const save = async c => { try { await api('settings', c); toast('Saved'); side(); } catch (e) { toast(e.message, 1); } };
   main.querySelectorAll('[data-set]').forEach(i => i.onchange = () => save({[i.dataset.set]: i.type === 'checkbox' ? i.checked : i.type === 'number' ? +i.value : 'words' in i.dataset ? i.value.split(',').map(x => x.trim()).filter(Boolean) : i.value}));
+  main.querySelectorAll('[data-plex]').forEach(i => i.onchange = () => { const all = [...main.querySelectorAll('[data-plex]')], on = all.filter(x => x.checked).map(x => x.value); if (!on.length) { i.checked = true; return toast('At least one library', 1); } save({plex_libraries: on.length === all.length ? [] : on}); });
   main.querySelectorAll('[data-many]').forEach(i => i.onchange = () => save({[i.dataset.many]: [...main.querySelectorAll(`[data-many=${i.dataset.many}]`)].filter(x => x.checked).map(x => x.value)}));
 }
 
@@ -242,7 +270,7 @@ async function connections(first) {
 }
 
 // ---- moving around
-const PAGES = {'': overview, needs, library, activity, rules, connections: () => connections()};
+const PAGES = {'': overview, needs, worth, library, activity, rules, connections: () => connections()};
 async function show() {
   const [, p, id] = location.pathname.split('/');
   document.querySelectorAll('nav a[data-p]').forEach(a => a.classList.toggle('on', a.dataset.p === (p === 'file' ? 'library' : p)));
@@ -251,7 +279,7 @@ async function show() {
 const go = u => { if (u !== location.pathname + location.search) history.pushState(0, '', u); scrollTo(0, 0); show(); };
 addEventListener('popstate', show);
 document.addEventListener('click', async e => {
-  const b = e.target.closest('button[data-do],button[data-file],button[data-title],button[data-all],button[data-mode],button[data-read],button[data-restore],button[data-page]');
+  const b = e.target.closest('button[data-do],button[data-file],button[data-card],button[data-title],button[data-all],button[data-mode],button[data-read],button[data-restore],button[data-page]');
   if (b) {
     const d = b.dataset;
     try {
@@ -260,9 +288,14 @@ document.addEventListener('click', async e => {
         if (d.mode === 'auto' && !await sure('Turn on automatic?', 'Curatorr starts changing files by the rules you see under Rules. Every subtitle is archived first, and seeding files are never touched.', 'Turn on')) return;
         await api('settings', {mode: d.mode}); toast(d.mode === 'auto' ? 'Automatic is on' : 'Preview: nothing is changed'); show();
       }
-      else if (d.all) { const fs = main._groups[d.all]; for (const f of fs) await api(`file/${f.id}/${d.act}`, {}); toast(`Done for ${fs.length}`); show(); }
+      else if (d.all) { const fs = main._groups[d.all]; b.disabled = true; await api('files/' + d.act, {ids: fs.map(f => f.id)}); toast(d.act === 'translate' ? `${fs.length} will be translated tonight` : `Done for ${fs.length}`); show(); }
+      else if ('card' in d) {
+        const c = b.closest('.card'), ids = c.dataset.ids.split(',');
+        if (d.act === 'replace' && !await sure(...another($('.why', c).textContent))) return;
+        b.disabled = true; await (d.act === 'replace' ? api(`file/${ids[0]}/replace`, {}) : api('files/' + d.act, {ids})); c.remove(); toast(ids.length > 1 ? `Done for ${ids.length} episodes` : 'OK'); side();
+      }
       else if (d.file) {
-        if (d.act === 'replace' && !await sure('Get another copy?', 'Radarr or Sonarr blocks this release, removes the file and searches. The file stays if there is nothing else that your rules allow.', 'Get another')) return;
+        if (d.act === 'replace' && !await sure(...another($('.head .top')?.textContent || ''))) return;
         if (d.act === 'real' && !await sure('Do this one for real?', 'Curatorr does everything listed for this file. The rest of the library stays in preview.', 'Do it')) return;
         b.disabled = true; await api(`file/${d.file}/${d.act}`, {}); toast(['now', 'retry', 'real'].includes(d.act) ? 'Next in line' : 'OK'); setTimeout(show, 400);
       }
@@ -277,6 +310,7 @@ document.addEventListener('click', async e => {
   if (a && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0) { e.preventDefault(); go(a.getAttribute('href')); return; }
   const tr = e.target.closest('tr[data-go]'); if (tr) go(tr.dataset.go);
 });
+const another = why => ['Get another copy?', /broken/i.test(why) ? 'The release is blocked, the file is removed and Radarr or Sonarr searches by its own rules. If nothing else is allowed, the file stays.' : 'Radarr or Sonarr fetches another release that your rules allow. This file stays until the new one is downloaded.', 'Get another'];
 function sure(title, text, yes) {
   return new Promise(done => {
     const d = $('#dlg'); d.innerHTML = `<h2>${esc(title)}</h2><p class="dim" style="margin-bottom:1.2rem">${esc(text)}</p><button class="main" value="1">${esc(yes)}</button> <button value="">Cancel</button>`;
@@ -289,7 +323,7 @@ function sure(title, text, yes) {
 let soon;
 const later = () => { clearTimeout(soon); soon = setTimeout(() => {
   const p = location.pathname.split('/')[1]; if (document.activeElement?.matches('input,select') || $('#dlg').open) return side();
-  if (p === '' || p === 'activity' || p === 'needs' || p === 'file') { const y = scrollY; show().then(() => scrollTo(0, y)); } else side(); }, 1500); };
+  if (p === '' || p === 'activity' || p === 'needs' || p === 'worth' || p === 'file') { const y = scrollY; show().then(() => scrollTo(0, y)); } else side(); }, 1500); };
 const live = new EventSource('/api/live');
 live.addEventListener('now', e => { const n = JSON.parse(e.data); if (over) { over.now = n; now(n); } if (!n) later(); });
 for (const k of ['file', 'library', 'settings']) live.addEventListener(k, later);

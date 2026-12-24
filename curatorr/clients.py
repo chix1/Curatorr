@@ -52,6 +52,15 @@ class Arr(Client):
             c = self.get(f"/api/v3/command/{c['id']}")
         return c["status"] == "completed"
 
+    def fetching(self) -> set[int]:
+        """Films or episodes with a download on its way. Asked at most every five minutes."""
+        at, ids = getattr(self, "_queue", (0, set()))
+        if time.time() - at > 300:
+            key = "movieId" if self.name == "radarr" else "episodeId"
+            ids = {r.get(key) for r in self.get("/api/v3/queue", pageSize=1000)["records"]}
+            self._queue = (time.time(), ids)
+        return ids
+
     def webhook(self, url):
         """Add Curatorr as a webhook, or update the one that is there."""
         schema = next(s for s in self.get("/api/v3/notification/schema") if s["implementation"] == "Webhook")
@@ -160,9 +169,22 @@ class Bazarr(Client):
         g = self.get("/api/system/settings")["general"]
         return int(g["minimum_score_movie" if kind == "movie" else "minimum_score"])
 
-    def busy(self):
+    def everything(self):
+        """{film id: {languages with an ordinary subtitle file}}, from Bazarr's own database."""
+        return {r["radarrId"]: self.ordinary(r) for r in self.call("GET", "/api/movies", timeout=180)["data"]}
+
+    def episodes(self, series_id):
+        return {r["sonarrEpisodeId"]: self.ordinary(r) for r in self.call("GET", "/api/episodes", params={"seriesid[]": series_id}, timeout=120)["data"]}
+
+    @staticmethod
+    def ordinary(r):
+        return {(x.get("code2") or "").split(":")[0] for x in r.get("subtitles") or [] if x.get("path") and not x.get("forced") and not x.get("hi")}
+
+    def busy(self, title=""):
+        """Jobs that may be about this title. A nightly search through the whole library is nothing to wait for."""
         try:
-            return [j for s in ("pending", "running") for j in self.get("/api/system/jobs", status=s)["data"]]
+            jobs = [j for s in ("pending", "running") for j in self.get("/api/system/jobs", status=s)["data"]]
+            return [j for j in jobs if not title or title in (j.get("job_name") or "") or (j.get("job_name") or "").startswith(("Searching", "Manually", "Translat"))]
         except Problem:
             return []   # older versions have no job list
 

@@ -1,4 +1,7 @@
-"""Gets another copy of a bad file: Radarr/Sonarr blocks the release and searches, by its own rules."""
+"""Gets another copy of a bad file.
+
+Broken: Radarr/Sonarr blocks the release, removes the file and searches, by its own rules.
+Only poor: Radarr/Sonarr fetches another release first, and the old file stays until that one is downloaded."""
 import re
 import time
 
@@ -32,21 +35,33 @@ def start(file_id, why, automatic=False, step=lambda *a: None):
     log = db.get("replacements", [])
     if automatic:
         why = f"broken: {why}"
+    broken = why.startswith("broken")
+    key = "broken" if broken else ""
     if automatic:
         if sum(r["ts"] > time.time() - DAY and r["automatic"] for r in log) >= settings.get("replacements_per_day"):
             raise Later(f"{why}. Enough replacements for today", 24)
         if any(r["title_id"] == t["id"] and r["episodes"] == f["episodes"] and r["season"] == f["season"] and r["ts"] > time.time() - 30 * DAY for r in log):
-            raise Ask(f"{why}. It was replaced less than a month ago", ["replace", "fine"])
+            raise Ask(f"{why}. It was replaced less than a month ago", ["replace", "fine"], key=key)
     if not f["monitored"] or not t["monitored"]:
-        raise Ask(f"{why}. It isn't monitored in {arr.name.capitalize()}, so nothing would be fetched", ["fine"])
+        raise Ask(f"{why}. It isn't monitored in {arr.name.capitalize()}, so nothing would be fetched", ["fine"], key=key)
     eps = db.js(f["episode_ids"], [])
     scene = db.js(f["arr"], {}).get("scene")
     step("looking for another release")
     q = {"movieId": t["arr_id"]} if movie else {"episodeId": eps[0]}
     found = usable(arr.call("GET", "/api/v3/release", params=q, timeout=300), scene)
+    if not broken:
+        found = [r for r in found if not r.get("fullSeason")]           # nobody asked for the other episodes
     if not found:
-        raise Ask(f"{why}. There is no other release that {arr.name.capitalize()}'s rules allow right now", ["replace", "fine"])
+        raise Ask(f"{why}. There is no other release that {arr.name.capitalize()}'s rules allow right now", ["replace", "fine"], key=key)
     db.log(arr.name, f"{len(found)} other releases are allowed", file=f)
+    if not broken:
+        # It plays, so it stays until the other one is downloaded. loop.watch_downloads makes room for it then.
+        best = min(found, key=lambda r: r.get("releaseWeight") or 0)
+        arr.call("POST", "/api/v3/release", json={"guid": best["guid"], "indexerId": best["indexerId"]}, timeout=120)
+        db.put("swaps_due", [d for d in db.get("swaps_due", []) if d["file_id"] != file_id] +
+               [{"file_id": file_id, "arr_file_id": f["arr_file_id"], "release": best["title"], "ts": time.time()}])
+        db.log(arr.name, f"Fetches {best['title']}. The old file stays until it is here", "success", file=f)
+        return
     history = arr.get("/api/v3/history/movie", movieId=t["arr_id"]) if movie else \
         arr.get("/api/v3/history", episodeId=eps[0], pageSize=100, sortKey="date", sortDirection="descending")["records"]
     imported = next((h for h in history if h["eventType"] == "downloadFolderImported"), None)

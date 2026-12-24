@@ -8,6 +8,7 @@ import threading
 DAMAGE = ("Error in the Matroska file structure", "before the error was encountered", "Resync failed", "Resyncing successful")
 _current: subprocess.Popen | None = None
 _stop = threading.Event()
+_closing = threading.Event()
 
 
 class ToolError(Exception):
@@ -27,8 +28,19 @@ def stop():
         _current.terminate()
 
 
+def close():
+    """The program is ending: what is stopped now is simply next when it starts again."""
+    _closing.set()
+    stop()
+
+
+def closing() -> bool:
+    return _closing.is_set()
+
+
 def clear_stop():
     _stop.clear()
+    _closing.clear()
 
 
 def _nice(cmd):

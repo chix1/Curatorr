@@ -1,5 +1,6 @@
 """What a file really is. The video stream itself is the truth, the container is only what somebody wrote down."""
 import os
+import re
 from fractions import Fraction
 
 from . import tools
@@ -16,6 +17,12 @@ def _num(v):
         return round(float(Fraction(str(v))), 6)
     except (ValueError, ZeroDivisionError):
         return None
+
+
+def _length(s, tags):
+    """How long one track is: its own DURATION tag in MKV, the stream's in MP4."""
+    m = re.match(r"(\d+):(\d\d):(\d\d(?:\.\d+)?)", tags.get("duration") or tags.get("duration-eng") or "")
+    return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else float(s["duration"]) if s.get("duration") else None
 
 
 def _frame_data(frame: dict) -> dict:
@@ -91,6 +98,7 @@ def read(path: str, frames=True) -> dict:
          "tags": {**extra, **{k.upper(): v for k, v in fmt.get("tags", {}).items()
                   if k.lower() not in ("title", "encoder", "creation_time", "major_brand", "minor_version", "compatible_brands")}},
          "chapters": len(d.get("chapters", [])), "attachments": len(mkv.get("attachments", [])),
+         "attachment_bytes": sum(a.get("size", 0) for a in mkv.get("attachments", [])),
          "video": None, "audio": [], "subtitles": [], "statistics": False}
     for s in streams:
         disp, tags = s.get("disposition", {}), {k.lower(): v for k, v in s.get("tags", {}).items()}
@@ -99,11 +107,12 @@ def read(path: str, frames=True) -> dict:
         base = {"index": i, "codec": s.get("codec_name"), "language": norm(tags.get("language")), "tag": tags.get("language"),
                 "name": prop.get("track_name") or tags.get("title") or tags.get("handler_name") if mkv else None,
                 "default": bool(disp.get("default")), "forced": bool(disp.get("forced")),
-                "bytes": int(tags.get("number_of_bytes") or tags.get("number_of_bytes-eng") or 0) or None,
+                "length": _length(s, tags), "bytes": int(tags.get("number_of_bytes") or tags.get("number_of_bytes-eng") or 0) or None,
                 "bitrate": int(s.get("bit_rate") or tags.get("bps") or tags.get("bps-eng") or 0) or None}
         if kind == "video" and not disp.get("attached_pic") and not f["video"]:
             bits = 12 if "12" in (s.get("pix_fmt") or "") else 10 if "10" in (s.get("pix_fmt") or "") else 8
             v = {**base, "profile": s.get("profile"), "width": s.get("width"), "height": s.get("height"), "bits": bits,
+                 "aspect": s.get("sample_aspect_ratio") if s.get("sample_aspect_ratio") not in (None, "0:1", "1:1") else None,
                  "fps": _num(s.get("avg_frame_rate")) or _num(s.get("r_frame_rate")),
                  "interlaced": s.get("field_order") not in (None, "progressive", "unknown"),
                  "transfer": s.get("color_transfer"), "primaries": s.get("color_primaries"), "matrix": s.get("color_space"),

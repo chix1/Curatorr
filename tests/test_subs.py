@@ -1,4 +1,6 @@
 """The judge of subtitles: what counts as good, and above all what doesn't."""
+from pathlib import Path
+
 import pytest
 
 from curatorr import subs
@@ -17,6 +19,22 @@ def test_other_translator_is_in_sync(seed):
     t = make.timeline(20 + 10 * (seed % 3), seed=seed)
     r = subs.judge(make.cues(t, "sv", loose=True, seed=seed), "sv", None, make.cues(t, "en", sdh=True))
     assert r["problems"] == [], r
+
+
+DREAM = {x: subs.parse((Path(__file__).parent / f"data/elephants_dream.{x}.vtt").read_text(encoding="utf-8")) for x in ("en", "sv", "ru", "ja")}
+
+
+@pytest.mark.parametrize("a", DREAM)
+@pytest.mark.parametrize("b", DREAM)
+def test_real_translations_fit_each_other(a, b):
+    """Four people's subtitles of the same film. They start their lines up to 0.6 s apart, and all of them are right."""
+    assert subs.compare(DREAM[a], DREAM[b])["verdict"] == "in_sync"
+    late = [(x + 2.5, y + 2.5, t) for x, y, t in DREAM[a]]
+    assert subs.compare(late, DREAM[b])["verdict"] == "shifted"
+
+
+def test_real_language():
+    assert {x: subs.language(DREAM[x])[0] for x in DREAM} == {x: x for x in DREAM}
 
 
 @pytest.mark.parametrize("shift", [-40, -6, -1.5, 1.2, 3, 25, 90])

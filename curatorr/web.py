@@ -70,22 +70,24 @@ def overview():
     s = settings.all_()
     states = {r["state"]: r["n"] for r in db.q("SELECT state, count(*) n FROM file WHERE ignored=0 GROUP BY state")}
     total = sum(states.values())
-    goals = {"mkv": 0, "audio": 0, "clean": 0, "metadata": 0, "whole": 0, **{f"sub_{x}": 0 for x in s["languages"]}}
-    seen = 0
+    goals = {k: [0, 0] for k in ("mkv", "audio", *(f"sub_{x}" for x in s["languages"]), "clean", "metadata", "whole")}      # [right, known]
+    guessed = 0
     for r in db.q("SELECT goal FROM file WHERE ignored=0 AND goal IS NOT NULL AND goal!='{}'"):
         g = json.loads(r["goal"])
-        seen += 1
-        for k in ("mkv", "audio", "clean", "metadata", "whole"):
-            goals[k] += bool(g.get(k))
-        for x in s["languages"]:
-            goals[f"sub_{x}"] += bool(g.get("subs", {}).get(x, True))
+        guessed += bool(g.get("guess"))
+        for k in goals:
+            have = g.get("subs", {}).get(k[4:], True) if k.startswith("sub_") else g.get(k)
+            if have is not None and not (k.startswith("sub_") and "subs" not in g):
+                goals[k][0] += bool(have)
+                goals[k][1] += 1
     match = {}
     for r in db.q("SELECT match FROM title WHERE match IS NOT NULL"):
         m = json.loads(r["match"])["state"]
         match[m] = match.get(m, 0) + 1
     waiting = db.q("SELECT reason, count(*) n FROM file WHERE state='waiting' AND ignored=0 GROUP BY reason ORDER BY n DESC LIMIT 6")
     needs = states.get("needs", 0) + match.get("ask", 0) + (match.get("fix", 0) if s["mode"] == "preview" else 0)
-    return {"states": states, "total": total, "seen": seen, "goals": goals, "match": match, "needs": needs, "waiting": waiting,
+    return {"states": states, "total": total, "guessed": guessed, "goals": goals, "nights": loop.nights_left() if s["window_on"] else None,
+            "worth": db.one("SELECT count(*) n FROM file WHERE flags IS NOT NULL AND ignored=0")["n"], "match": match, "needs": needs, "waiting": waiting,
             "only_plex": db.get("only_plex", {"n": 0})["n"], "now": loop.status["now"], "mode": s["mode"], "paused": s["paused"],
             "in_window": loop.in_window(s), "window": [s["window_from"], s["window_to"]] if s["window_on"] else None, "languages": s["languages"],
             "saved": db.get("saved", 0), "synced": db.get("synced"), "connected": sorted(k for k, v in settings.connections().items() if v.get("url")),
@@ -96,13 +98,16 @@ def overview():
 
 ROW = ("SELECT f.id, f.state, f.reason, f.actions, f.season, f.episodes, f.ep_title, f.goal, f.size, f.visited, f.path, f.next_at, "
        "t.id title_id, t.kind, t.name, t.year, t.poster, t.match, "
-       "json_extract(f.facts,'$.video.height') height, json_extract(f.facts,'$.video.width') width, json_extract(f.facts,'$.video.hdr') hdr, "
-       "json_extract(f.facts,'$.video.codec') codec, json_extract(f.facts,'$.audio[0].format') audio, json_extract(f.facts,'$.container') container "
+       "coalesce(json_extract(f.facts,'$.video.height'), json_extract(f.look,'$.height')) height, f.flags, "
+       "coalesce(json_extract(f.facts,'$.video.width'), json_extract(f.look,'$.width')) width, "
+       "coalesce(json_extract(f.facts,'$.video.hdr'), json_extract(f.look,'$.hdr')) hdr, "
+       "coalesce(json_extract(f.facts,'$.video.codec'), json_extract(f.look,'$.codec')) codec, "
+       "coalesce(json_extract(f.facts,'$.audio[0].format'), json_extract(f.look,'$.audio')) audio "
        "FROM file f JOIN title t ON t.id=f.title_id ")
 
 
 def _row(r):
-    for k, d in (("episodes", []), ("actions", []), ("goal", {}), ("match", None)):
+    for k, d in (("episodes", []), ("actions", []), ("goal", {}), ("match", None), ("flags", [])):
         r[k] = db.js(r[k], d)
     r["name_in_folder"] = os.path.basename(r.pop("path") or "")
     return r
@@ -133,11 +138,23 @@ def files(q: str = "", state: str = "", kind: str = "", missing: str = "", page:
 
 @app.get("/api/needs")
 def needs():
-    rows = [_row(r) for r in db.q(ROW + "WHERE f.state='needs' AND f.ignored=0 ORDER BY f.reason, t.name, f.season, f.path LIMIT 600")]
+    rows = [_row(r) for r in db.q(ROW + "WHERE f.state='needs' AND f.ignored=0 ORDER BY f.reason, t.name, f.season, f.path LIMIT 20000")]
     want = ("ask", "fix") if settings.get("mode") == "preview" else ("ask",)
     titles = [{**t, "match": json.loads(t["match"])} for t in db.q("SELECT id title_id, kind, name, year, poster, match FROM title WHERE match IS NOT NULL")
               if json.loads(t["match"])["state"] in want]
     return {"files": rows, "matches": titles, "only_plex": db.get("only_plex", {"n": 0, "some": []})}
+
+
+@app.get("/api/worth")
+def worth():
+    """Files that work but could be better. A list to pick from, nothing that waits for an answer."""
+    return {"files": [_row(r) for r in db.q(ROW + "WHERE f.flags IS NOT NULL AND f.ignored=0 ORDER BY t.name, f.season, f.path LIMIT 20000")]}
+
+
+@app.get("/api/plex/libraries")
+def plex_libraries():
+    p = clients.client("plex")
+    return [{"key": x["key"], "title": x["title"], "type": x["type"]} for x in p.sections()] if p else []
 
 
 @app.get("/api/file/{id_}")
@@ -146,7 +163,7 @@ def file(id_: int):
     if not f:
         raise HTTPException(404, "Gone")
     t = db.one("SELECT * FROM title WHERE id=?", (f["title_id"],))
-    for k, d in (("episodes", []), ("episode_ids", []), ("arr", {}), ("facts", None), ("plan", []), ("goal", {}), ("actions", []), ("memo", {})):
+    for k, d in (("episodes", []), ("episode_ids", []), ("arr", {}), ("facts", None), ("plan", []), ("goal", {}), ("actions", []), ("memo", {}), ("flags", [])):
         f[k] = db.js(f[k], d)
     t["match"] = db.js(t["match"])
     own = vault.owner(t, f)
@@ -187,32 +204,51 @@ def events(level: str = "", program: str = "", before: int = 0, q: str = ""):
     return {"rows": rows, "programs": [r["program"] for r in db.q("SELECT DISTINCT program FROM event ORDER BY program")]}
 
 
+@app.post("/api/files/{what}")
+async def act_many(what: str, request: Request):
+    """The same answer for many files. The work itself waits for the night."""
+    ids = (await request.json())["ids"]
+    if what not in ("retry", "translate", "wait", "fine", "good"):
+        raise HTTPException(404, "Unknown")
+    for i in ids:
+        await asyncio.to_thread(act, int(i), what, len(ids) == 1)
+    return {"done": len(ids)}
+
+
 @app.post("/api/file/{id_}/{what}")
-def act(id_: int, what: str):
+def act(id_: int, what: str, now: bool = True):
     f = db.one("SELECT * FROM file WHERE id=?", (id_,))
     if not f:
         raise HTTPException(404, "Gone")
     memo = db.js(f["memo"], {})
     if what in ("retry", "now"):
         db.update("file", id_, tries=0)
-        loop.add("visit", id_)
+        if now:
+            loop.add("visit", id_)
+        else:
+            db.update("file", id_, state="queued", reason=None, actions=[], next_at=0)
     elif what == "real":
         loop.add("visit", id_, True)
     elif what == "translate":
         s = settings.all_()
         goal = db.js(f["goal"], {}).get("subs", {})
         memo["translate"] = next((x for x in s["languages"] if not goal.get(x)), s["languages"][0])
-        db.update("file", id_, memo=memo)
-        loop.add("visit", id_)
+        db.update("file", id_, memo=memo, state="queued", reason="will be translated", actions=[], next_at=0)
+        if now:
+            loop.add("visit", id_)
     elif what == "replace":
-        loop.add("replace", id_, f["reason"] or "asked for")
+        flags = db.js(f["flags"], [])
+        loop.add("replace", id_, (f["reason"] if f["state"] == "needs" else None) or (flags[0]["text"] if flags else "asked for"))
+    elif what == "good":        # one of the flags on the list of files that could be better
+        texts = [f"flag:{x['text']}" for x in db.js(f["flags"], [])]
+        memo["accepted"] = sorted({*memo.get("accepted", []), *texts})
+        db.update("file", id_, memo=memo, flags=None)
     elif what == "wait":
-        db.update("file", id_, state="waiting", reason="waiting for a subtitle", next_at=time.time() + 14 * 86400, actions=[])
+        memo["keep_waiting"] = True         # and don't ask again
+        db.update("file", id_, memo=memo, state="waiting", reason="waiting for a subtitle", next_at=time.time() + 7 * 86400, actions=[])
     elif what == "fine":
-        memo["ignored_quality"] = True
-        if f["facts"]:
-            fx = json.loads(f["facts"])
-            memo["health"] = f"{fx['size']}:{fx['mtime_ns']}"
+        if memo.get("asked"):           # yes to this one question, not to everything that may come
+            memo["accepted"] = sorted({*memo.get("accepted", []), memo.pop("asked")})
         db.update("file", id_, memo=memo, state="queued", reason=None, actions=[], next_at=0, tries=0)
     elif what == "leave":
         db.update("file", id_, ignored=1)
@@ -270,7 +306,7 @@ def do(what: str):
         settings.save({"paused": "Paused by you"})
         tools.stop()
     elif what == "resume":
-        db.put("strikes", 0)
+        db.put("strikes", [])
         settings.save({"paused": None})
         loop._wake.set()
     else:
@@ -293,8 +329,9 @@ async def post_settings(request: Request):
         db.run("UPDATE file SET state='queued', reason=NULL, next_at=0 WHERE state='planned'")
         loop.add("match")
     if new["exclude"] != old["exclude"]:
-        db.run("UPDATE title SET stamp=NULL")
-        loop.add("sync")
+        from . import intake
+        for f in db.q("SELECT id, path FROM file WHERE ignored!=1"):
+            db.run("UPDATE file SET ignored=? WHERE id=?", (2 if intake.left_out(f["path"]) else 0, f["id"]))
     when = ("mode", "paused", "window_on", "window_from", "window_to")
     if any(new[k] != old[k] for k in new if k not in when):
         loop.add("recheck")

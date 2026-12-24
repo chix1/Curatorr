@@ -41,6 +41,7 @@ def go(world):
             if not f:
                 break
             loop.visit(f, **force)
+            loop.close_series(but=(loop.pick() or {}).get("title_id"))
             loop.follow_up()
         return {r["name"]: r for r in db.q("SELECT f.*, t.name FROM file f JOIN title t ON t.id=f.title_id")}
     return run

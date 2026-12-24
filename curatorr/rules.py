@@ -24,7 +24,8 @@ SDR_HD, SDR_PAL, SDR_NTSC = (1, 1, 1), (5, 6, 5), (6, 6, 6)
 def file_title(title, file) -> str:
     if title["kind"] == "movie":
         return f"{title['name']} ({title['year']})" if title["year"] else title["name"]
-    return f"{title['name']} - {episode_code(file)}" + (f" - {file['ep_title']}" if file.get("ep_title") else "")
+    name = file.get("ep_title")
+    return f"{title['name']} - {episode_code(file)}" + (f" - {name}" if name and name.upper() not in ("TBA", "TBD") else "")
 
 
 def episode_code(file) -> str:
@@ -79,6 +80,9 @@ def colour_target(v: dict, release: str = ""):
     return (SDR_PAL if 540 <= h <= 600 else SDR_NTSC), None
 
 
+JUNK = re.compile(r"www\.|https?:|\.(com|org|net|info|to)\b|@|\b(encoded|ripped|uploaded|released) by\b|x26[45] ?-|^[\w.]+-[A-Za-z0-9]+$", re.I)
+
+
 # ---- metadata ----------------------------------------------------------------------------------------------------
 
 def metadata(facts, title, file, s) -> dict:
@@ -107,14 +111,22 @@ def metadata(facts, title, file, s) -> dict:
             # HEVC without colour information says "unspecified", and players believe that over the header. H.264 doesn't.
             silent = not in_stream and not v.get("dv") and not v.get("dv_rpu") and (
                 v["codec"] == "hevc" or v["codec"] == "h264" and have == target)
-            if silent:
-                fix("colour", "the video stream says unknown", target_label(target), how="stream", values=target)
-            elif have != target:
+            if have != target:
                 fix("colour", colour_label(v), target_label(target), values=target)
+            if silent:
+                # HDR that isn't announced is shown with wrong colours, so that is worth a rewrite. SDR is what every player
+                # assumes anyway: it goes along when the file is rewritten for another reason.
+                fix("colour in the video", "says unknown", target_label(target), values=target,
+                    how="stream" if target[1] in (16, 18) or s["colour_rewrite"] else "stream-later")
         if v.get("mastering") and not head["max_luminance"]:
             fix("mastering display", None, f"{v['mastering']['max_luminance']:.0f} nits", values=v["mastering"])
         if v.get("light") and not head["max_cll"]:
             fix("light level", None, f"{v['light']['max_cll']}/{v['light']['max_fall']}", values=v["light"])
+    if v and v.get("name") and facts["container"] == "mkv":
+        fix("video name", v["name"], "none")
+    for t in facts["audio"] if facts["container"] == "mkv" else []:
+        if t.get("name") and JUNK.search(t["name"]):
+            fix("track name", t["name"], "none", index=t["index"])
     if v and v.get("dv_rpu") and not v.get("dv"):
         fix("Dolby Vision", "in the picture but not announced by the file", "announced", how="cut")
     if facts["container"] == "mkv" and not facts["statistics"]:
@@ -239,7 +251,7 @@ def cut(facts, audio_plan, sub_drop, sub_block, meta, s, patient=False) -> dict 
     left_subs = [t for t in facts["subtitles"] if t["index"] not in {d["index"] for d in sub_drop}]
     return {"todo": todo, "drop_audio": drop_audio, "drop_subs": [d["index"] for d in sub_drop],
             "keep_attachments": any(t["codec"] in ("ass", "ssa") for t in left_subs),
-            "stream_colour": next((f["values"] for f in meta["fixes"] if f["how"] == "stream"), None)}
+            "stream_colour": next((f["values"] for f in meta["fixes"] if f["how"] in ("stream", "stream-later")), None)}
 
 
 def check_cut(before, after, plan) -> list[str]:
@@ -248,10 +260,10 @@ def check_cut(before, after, plan) -> list[str]:
     a, b = before["video"], after["video"]
     if not b:
         return ["the new file has no video"]
-    for k in ("codec", "width", "height", "bits", "fps"):
-        if k == "fps" and a[k] and b[k] and abs(a[k] - b[k]) < 0.05:
+    for k in ("codec", "width", "height", "bits", "aspect", "fps"):
+        if k == "fps" and a[k] and b[k] and abs(a[k] - b[k]) < a[k] * 0.02:
             continue
-        if a[k] != b[k]:
+        if a.get(k) != b.get(k):
             bad.append(f"video {k} went from {a[k]} to {b[k]}")
     if a.get("hdr") != b.get("hdr") and not (a.get("dv_rpu") and not a.get("dv")):
         bad.append(f"picture went from {a.get('hdr')} to {b.get('hdr')}")
@@ -267,13 +279,18 @@ def check_cut(before, after, plan) -> list[str]:
     want_subs = len([t for t in before["subtitles"] if t["index"] not in plan["drop_subs"]])
     if want_subs != len(after["subtitles"]):
         bad.append(f"{len(after['subtitles'])} subtitle tracks left, should be {want_subs}")
-    if before["duration"] - after["duration"] > max(2.0, before["duration"] * 0.004):
-        bad.append(f"{before['duration'] - after['duration']:.0f} seconds shorter")
+    # A file is as long as its longest track, and that may be one that was removed. Picture and kept sound are the measure.
+    lengths = [t.get("length") for t in [a, *want]]
+    nothing_gone = not plan["drop_audio"] and not plan["drop_subs"]
+    floor = before["duration"] if nothing_gone else max(lengths) if all(lengths) else before["duration"] * 0.99
+    if floor - after["duration"] > max(2.0, floor * 0.004):
+        bad.append(f"{floor - after['duration']:.0f} seconds shorter")
     if before["chapters"] and before["chapters"] > after["chapters"]:
         bad.append("chapters are gone")
-    dropped = [t for t in before["audio"] if t["index"] in plan["drop_audio"]]
-    if all(t["bytes"] for t in dropped):
-        floor = (before["size"] - sum(t["bytes"] for t in dropped)) * 0.97 - 150_000_000 * bool(plan["drop_subs"]) - 3_000_000
+    dropped = [t for t in before["audio"] if t["index"] in plan["drop_audio"]] + \
+              [t for t in before["subtitles"] if t["index"] in plan["drop_subs"] and not t["text"]]
+    if all(t["bytes"] for t in dropped):          # thirty picture subtitles can be a gigabyte, so no guessing here
+        floor = (before["size"] - sum(t["bytes"] for t in dropped) - before.get("attachment_bytes", 0)) * 0.97 - 5_000_000
         if after["size"] < floor:
             bad.append(f"the new file is {(floor - after['size']) / 1e6:.0f} MB smaller than it can be")
     return bad

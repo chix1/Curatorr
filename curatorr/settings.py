@@ -22,7 +22,7 @@ DEFAULTS = {
     # audio
     "audio_original_only": True,
     # metadata
-    "to_mkv": True, "write_title": True, "write_tags": True, "write_colour": True, "write_language": True,
+    "to_mkv": True, "write_title": True, "write_tags": True, "write_colour": True, "colour_rewrite": False,           # rewrite a whole file only to say SDR inside the video stream
     "rename_after": True,
     # plex matching
     "plex_match": True, "plex_libraries": [],   # empty: every movie and show library

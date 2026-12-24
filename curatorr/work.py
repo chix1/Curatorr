@@ -25,13 +25,9 @@ class Later(Exception):
 class Ask(Exception):
     """Only the owner can decide this."""
 
-    def __init__(self, reason, actions=()):
+    def __init__(self, reason, actions=(), key=""):
         super().__init__(reason)
-        self.reason, self.actions = reason, list(actions)
-
-
-def now_text(ts=None):
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+        self.reason, self.actions, self.key = reason, list(actions), key      # key: what “It's fine” says yes to, and nothing else
 
 
 class Visit:
@@ -51,7 +47,9 @@ class Visit:
         self.f: dict = {}
         self.need, self.nice = rules.languages_needed(self.title, self.s)
         self.changed_video = False
+        self.new_container = False
         self.touched_subs = False
+        self.asked_bazarr: set[str] = set()       # languages Bazarr's own hook has just searched for
 
     # -- helpers ---------------------------------------------------------------------------------------------------
 
@@ -60,6 +58,9 @@ class Visit:
 
     def will(self, what, why=""):
         self.plan.append({"what": what, "why": why})
+
+    def ok(self, key) -> bool:
+        return key in self.memo.get("accepted", [])
 
     def save(self, **kw):
         db.update("file", self.file["id"], memo=self.memo, updated=time.time(), **kw)
@@ -99,8 +100,10 @@ class Visit:
             state, reason, hours = e.state, e.reason, e.hours
         except Ask as e:
             state, reason, actions = "needs", e.reason, e.actions
+            self.memo["asked"] = e.key
         except tools.Stopped:
-            state, reason, hours = "queued", "stopped", 0
+            # stopped by hand: not the same file again right away. When everything stops, it is simply next.
+            state, reason, hours = "queued", "stopped", 0 if settings.get("paused") or tools.closing() else 20
         except clients.Problem as e:
             state, reason, hours = "waiting", str(e), 1
             self.log("curatorr", str(e), "warning")
@@ -110,12 +113,8 @@ class Visit:
             self.log(e.tool, str(e), "error")
             state, reason, hours = ("needs", str(e), None) if tries >= 3 else ("waiting", str(e), 24 * tries)
             actions = ["retry"] if tries >= 3 else []
-        flags = self.memo.get("quality", [])
-        if self.memo.get("ignored_quality"):
-            flags = []
-        if state in ("done", "planned") and flags:
-            state, reason, actions = "needs", flags[0]["text"], ["replace", "fine"]
-        self.save(state=state, reason=reason, actions=actions, plan=self.plan, goal=self.goal(), rules=settings.RULES_VERSION,
+        flags = [x for x in self.memo.pop("quality", []) if not self.ok(f"flag:{x['text']}")]
+        self.save(state=state, flags=flags or None, reason=reason, actions=actions, plan=self.plan, goal=self.goal(), rules=settings.RULES_VERSION,
                   next_at=time.time() + (hours or 0) * 3600 if hours is not None else 0, visited=time.time(),
                   **({"tries": 0} if state in ("done", "planned") else {}))
         return state, reason
@@ -129,8 +128,6 @@ class Visit:
         self.step("reading")
         self.f = F.read(self.path)
         self.remember()
-        if self.f["nlink"] <= 1 and self.f["container"] == "mkv" and self.memo.get("half"):
-            self.memo.pop("half")
         self.health()
         a = self.audio = rules.audio(self.f, self.title["original_language"], self.file["arr"].get("languages") or [], self.s)
         self.memo["quality"] = rules.quality(self.f, self.title, self.file["runtime"] or self.title["runtime"], a, self.s)
@@ -150,8 +147,8 @@ class Visit:
         self.remember()
         if later:
             raise later
-        if a["problem"] and (not a["problem"].startswith("no ") or not self.f["audio"]) and not self.memo.get("ignored_quality"):
-            raise Ask(a["problem"], ["replace", "fine"])
+        if a["problem"] and (not a["problem"].startswith("no ") or not self.f["audio"]) and not self.ok("audio"):
+            raise Ask(a["problem"], ["replace", "fine"], key="audio")
 
     def remember(self):
         slim = json.loads(json.dumps(self.f))
@@ -161,7 +158,7 @@ class Visit:
     # -- 1. is it whole? -------------------------------------------------------------------------------------------
 
     def health(self):
-        if self.memo.get("health") == self.stamp():
+        if self.memo.get("health") == self.stamp() or self.ok("broken"):
             return
         self.step("checking that it plays")
         bad = damage(self.path, self.f)
@@ -179,15 +176,25 @@ class Visit:
 
     def broken(self, why):
         self.log("curatorr", f"Broken file: {why}", "error")
+        self.secure_sidecars()
         if not self.auto:
             self.will("Block this release and get another one", why)
-            raise Ask(f"broken: {why}", ["replace", "fine"])
+            raise Ask(f"broken: {why}", ["replace", "fine"], key="broken")
         if not self.s["replace_broken"]:
-            raise Ask(f"broken: {why}", ["replace", "fine"])
+            raise Ask(f"broken: {why}", ["replace", "fine"], key="broken")
         from . import replace
-        self.secure_sidecars()
         replace.start(self.file["id"], why, automatic=True)
         raise Later("a new copy is on its way", 24)
+
+    def unreadable(self):
+        """mkvtoolnix skipped damaged data. That may be a blink in the picture or half the film, so look before judging."""
+        if self.ok("damaged"):
+            return
+        self.step("reading the whole file, part of it is damaged")
+        proof, _ = damage_proof(self.path, self.f)
+        if proof:
+            self.broken(proof)
+        raise Ask("a small part of the file is damaged, so a rewrite would lose it", ["replace", "fine"], key="damaged")
 
     # -- 2. nothing may be lost: copy every subtitle to the archive ------------------------------------------------
 
@@ -213,7 +220,13 @@ class Visit:
             return
         self.step("copying the subtitles inside the file to the archive")
         with tempfile.TemporaryDirectory(dir=db.CONFIG) as tmp:
-            got = extract(self.path, self.f["container"], mine, tmp)
+            try:
+                got = extract(self.path, self.f["container"], mine, tmp)
+            except tools.ToolError as e:
+                if not e.damaged:
+                    raise
+                self.unreadable()
+                return          # accepted as it is: nothing is archived, so nothing will be removed either
             counts = {t["index"]: len([c for c in subs.read(p) if not subs.only_sound(c[2])]) for t, p, _ in got}
             for t, p, original in got:
                 cues = subs.read(p)
@@ -247,8 +260,7 @@ class Visit:
             self.log("ffprobe", f"Timing taken from the picture subtitles ({len(cues)})")
 
     def secure_sidecars(self):
-        if not self.auto:
-            return
+        """Also in preview: a copy in the archive changes nothing in the library, and saves what a replaced file would take with it."""
         for sc in sidecars.find(self.path):
             if os.path.getsize(sc["path"]) < 30_000_000:
                 cues = subs.read(sc["path"]) if sc["ext"] == "srt" else []
@@ -322,7 +334,7 @@ class Visit:
         """Two subtitles and nothing inside the file to measure them against: then they are measured against each other. When they
         don't follow each other, the sound decides which one is right, and the other is synced to it."""
         got = [(x, g) for x, g in self.approved.items() if g and g.get("path") and not g["problems"]]
-        if len(got) < 2 or any(g.get("proof") for _, g in got) or self.memo.get("ignored_quality"):
+        if len(got) < 2 or any(g.get("proof") for _, g in got) or self.ok("follow"):
             return None
         pair = "+".join(hash_(Path(g["path"]).read_bytes()) for _, g in got[:2])
         if self.memo.get("agree") == pair:
@@ -342,7 +354,7 @@ class Visit:
                 self.tidy(bad, self.approved[bad])
                 return None
         self.approved = {x: None if x in (la, lb) and x not in [r[0] for r in right] else g for x, g in self.approved.items()}
-        return Ask(f"{label(la)} and {label(lb)} subtitles don't follow each other", ["fine", "wait"])
+        return Ask(f"{label(la)} and {label(lb)} subtitles don't follow each other", ["fine", "wait"], key="follow")
 
     def fits_sound(self, path) -> bool:
         with tempfile.TemporaryDirectory(dir=db.CONFIG) as tmp:
@@ -473,12 +485,11 @@ class Visit:
         """Bazarr takes the sound descriptions out. It overwrites the file it works on, hence the archive first."""
         bz = clients.client("bazarr")
         if not bz:
-            raise Ask("Bazarr isn't connected, and only it can make a normal subtitle from an SDH one")
+            raise Later("Bazarr isn't connected, and only it can make a normal subtitle from an SDH one")
         plain_path, hi_path = sidecars.name_for(self.path, lang), sidecars.name_for(self.path, lang, "sdh")
         key = f"sdh:{lang}:{len(data)}:{self.stamp()}"
         if self.was_tried(key):
             return None
-        self.tried(key)
         before = {p: Path(p).read_bytes() for p in (plain_path, hi_path) if os.path.exists(p)}
         for p in before:
             vault.put_file(self.owner, lang, "sdh" if p == hi_path else "regular", "next to the file", p, note=os.path.basename(p))
@@ -489,6 +500,7 @@ class Visit:
             if not theirs:
                 raise clients.Problem("Bazarr doesn't see the subtitle Curatorr put next to the film")
             bz.tool("remove_HI", self.bazarr_kind, self.bazarr_id, lang, theirs, hi="True", forced="False")
+            self.tried(key)         # not before: a Bazarr that is down must not cost the only try
             self.log("bazarr", f"{label(lang)}: sound descriptions taken out")
             if os.path.exists(plain_path):
                 out = Path(plain_path).read_bytes()
@@ -533,20 +545,32 @@ class Visit:
         if self.kind == "movie" and not self.changed_video:
             return bz.scan(self.title["arr_id"])
         bz.look(self.kind, self.title["arr_id"], self.file["arr_file_id"], self.file["episode_ids"])
+        self.asked_bazarr.update(self.s["languages"])       # the hook also searches for whatever is missing
         end = time.time() + 90
-        while bz.busy() and time.time() < end:      # the hook may have started a search; let it land before anything is judged
+        while bz.busy(self.title["name"]) and time.time() < end:      # let that land before anything is judged
             time.sleep(2)
 
     def ask_bazarr(self, lang):
         bz = clients.client("bazarr")
         name = label(lang)
         if not bz:
-            raise Ask(f"no {name} subtitle, and Bazarr isn't connected")
+            raise Later(f"no {name} subtitle, and Bazarr isn't connected")
         rec = bz.record(self.bazarr_kind, self.bazarr_id)
         if not rec:
             raise Later(f"no {name} subtitle; Bazarr doesn't know this title yet", 12)
         key = f"{lang}:{self.file['arr_file_id']}"
         first = self.memo.setdefault("missing_since", {}).setdefault(lang, time.time())
+        waited = max(self.age_days, (time.time() - first) / DAY)
+        if waited < self.s["bazarr_wait_days"] and not self.force:
+            raise Later(f"no {name} subtitle yet, Bazarr has the first days to itself", 24)
+        if lang in self.asked_bazarr:           # its hook has searched a moment ago. Did that give anything?
+            self.asked_bazarr.discard(lang)
+            self.tried(f"search:{key}")
+            cur = self.look(lang)
+            if cur and not cur["problems"]:
+                return self.tidy(lang, cur)
+            if cur and cur["problems"] == ["out of sync"] and (got := self.try_sync(lang, cur["path"], "from Bazarr, synced")):
+                return self.tidy(lang, got)
         # 1. an ordinary search, by Bazarr's own rules, at most once a week
         if self.budget() and not self.was_tried(f"search:{key}", 7 * DAY):
             before = self.listing()
@@ -557,8 +581,7 @@ class Visit:
             if self.wait_new(before) and (got := self.take_downloaded(lang, before, "from Bazarr")):
                 return self.tidy(lang, got)
         # 2. a bit below Bazarr's limit, but only when there is something to prove the timing with
-        waited = max(self.age_days if self.age_days < 900 else 999, (time.time() - first) / DAY)
-        if self.s["lower_score"] and waited >= self.s["bazarr_wait_days"]:
+        if self.s["lower_score"]:
             _, ref = self.reference(lang)
             if ref and self.budget() and not self.was_tried(f"lower:{key}", 7 * DAY):
                 got = self.lower(lang, bz, ref)
@@ -567,12 +590,12 @@ class Visit:
                     return self.tidy(lang, got)
         # 3. translate the approved one
         main = next((l for l, g in self.approved.items() if l != lang and g and not g["problems"]), None)
-        if main and self.s["translate"] != "off" and waited >= self.s["bazarr_wait_days"]:
+        if main and self.s["translate"] != "off":
             if self.s["translate"] == "auto" or self.memo.get("translate") == lang:
                 self.memo.pop("translate", None)
                 if got := self.translate(lang, main):
                     return self.tidy(lang, got)
-            elif self.s["translate"] == "ask":
+            elif self.s["translate"] == "ask" and not self.memo.get("keep_waiting"):
                 raise Ask(f"no {name} subtitle anywhere", ["translate", "wait"])
         raise Later(f"no {name} subtitle yet", 7 * 24)
 
@@ -591,9 +614,9 @@ class Visit:
         for c in good[:3]:
             if not self.budget():
                 break
-            self.tried(ident(c))
             before = self.listing()
             bz.download(self.bazarr_kind, self.bazarr_id, c, self.title["arr_id"])
+            self.tried(ident(c))
             self.spend()
             if self.wait_new(before) and (got := self.take_downloaded(lang, before, f"from {c['provider']} (score {c['score']})")):
                 return got
@@ -611,7 +634,7 @@ class Visit:
             if self.listing() != before:
                 time.sleep(2)
                 return True
-            idle = idle + 1 if not bz.busy() else 0
+            idle = idle + 1 if not bz.busy(self.title["name"]) else 0
             if idle >= 4:
                 return False
         return False
@@ -691,6 +714,7 @@ class Visit:
                     data = cleaned
                     j.update(k)
             self.tried(f"ads:{hash_(data)}")
+        self.memo.get("missing_since", {}).pop(lang, None)
         self.memo.setdefault("approved", {})[lang] = {"sha": hash_(data), "at": time.time()}
         vault.put(self.owner, lang, "regular", "approved", data, source=self.stamp(), note=j["name"])
         return j
@@ -738,8 +762,10 @@ class Visit:
         header = [x for x in meta["fixes"] + self.audio["fixes"] if x["how"] == "header"]
         self.memo["unknown"] = meta["unknown"]
         drop, block = rules.may_remove_embedded(self.f, state, self.need, set(self.tracks), self.s)
-        patient = self.age_days > 30 and time.time() - min(self.memo.get("missing_since", {"": time.time()}).values()) > 30 * DAY
+        patient = self.age_days > 30 and time.time() - min((self.memo.get("missing_since") or {"": time.time()}).values()) > 30 * DAY
         plan = rules.cut(self.f, self.audio, drop, block, meta, self.s, patient)
+        if self.ok("damaged") or self.ok("newfile"):
+            plan = None             # it can't be rewritten safely and the owner said to leave it. The header is still put right
         if not self.auto:
             self.describe(meta, header, plan, drop)
             return
@@ -781,7 +807,7 @@ class Visit:
         if self.f["subtitles"] and self.s["remove_embedded"]:
             self.will(f"Remove {len(self.f['subtitles'])} subtitle tracks inside the file", "when both languages are approved")
         for x in meta["fixes"] + self.audio["fixes"]:
-            if x["how"] != "cut-only" or plan:
+            if x["how"] not in ("cut-only", "stream-later") or plan:
                 self.will(f"Set {x['field']}: {x['want']}", f"now: {x['now'] or 'missing'}")
 
     def can_touch(self):
@@ -795,6 +821,9 @@ class Visit:
                 pass
         if mux and mux.active(name):
             raise Later("Muxarr is working on it", 1)
+        arr = clients.arr_for(self.kind)
+        if arr and not self.force and arr.fetching() & set([self.title["arr_id"]] if self.kind == "movie" else self.file["episode_ids"]):
+            raise Later("a new release is on its way", 24)
         st = os.stat(self.path)
         if (st.st_size, st.st_mtime_ns) != (self.f["size"], self.f["mtime_ns"]):
             raise Later("the file changed while it was being looked at", 0.5)
@@ -855,6 +884,8 @@ class Visit:
                      "white_point_y": "white-coordinates-y", **{f"{c}_{a}": f"chromaticity-coordinates-{c}-{a}"
                                                                 for c in ("red", "green", "blue") for a in "xy"}}
             return ["--edit", "track:v1", *(a for k, n in names.items() if m.get(k) is not None for a in ("--set", f"{n}={m[k]}"))]
+        if f == "video name":
+            return ["--edit", "track:v1", "--delete", "name"]
         order = [t["index"] for t in self.f["audio"]] if index_map is None else index_map
         if x["index"] not in order:
             return []
@@ -863,6 +894,8 @@ class Visit:
             return ["--edit", f"track:a{n}", "--set", f"language={w}"]
         if f == "default audio":
             return ["--edit", f"track:a{n}", "--set", "flag-default=1"]
+        if f == "track name":
+            return ["--edit", f"track:a{n}", "--delete", "name"]
         if f == "original flag":
             return ["--edit", f"track:a{n}", "--set", "flag-original=1"]
         return []
@@ -878,7 +911,7 @@ class Visit:
         src = Path(self.path)
         final = src.with_suffix(".mkv")
         if final != src and final.exists():
-            raise Ask(f"{final.name} already exists next to it")
+            raise Ask(f"{final.name} already exists next to it", ["retry"])
         free = shutil.disk_usage(src.parent).free
         if free < self.f["size"] * (2 if plan["stream_colour"] else 1) + 2e9:
             raise Later("not enough free space to make the new file", 24)
@@ -896,9 +929,11 @@ class Visit:
             kept = [t["index"] for t in self.f["audio"] if t["index"] not in plan["drop_audio"]]
             fresh = F.read(str(tmp))
             order = {i: n for n, i in enumerate(kept)}
-            moved = {**self.f, "container": "mkv", "statistics": True, "title": fresh["title"], "tags": fresh["tags"],
-                     "video": {**fresh["video"], "language": None}}
+            # what the old file said about its colours still counts, also when the old container kept it where MKV doesn't
+            colours = {k: self.f["video"].get(k) or fresh["video"].get(k) for k in ("primaries", "transfer", "matrix", "mastering", "light")}
+            moved = {**self.f, "container": "mkv", "statistics": True, "title": fresh["title"], "tags": fresh["tags"], "video": {**fresh["video"], **colours}}
             fixes = [x for x in rules.metadata(moved, self.title, self.file, self.s)["fixes"] if x["how"] == "header"]
+            fixes = [x for x in fixes if x["field"] != "track name" or x["index"] in order]
             fixes += [x for x in self.audio["fixes"] if x["index"] in order]
             for n, i in enumerate(kept):
                 if same(self.f["audio"][[t["index"] for t in self.f["audio"]].index(i)]["language"], self.title["original_language"]) \
@@ -915,18 +950,17 @@ class Visit:
             if not wrong and (hurt := damage(str(tmp), new)):
                 wrong = [hurt]
             if wrong:
-                strikes = db.get("strikes", 0) + 1
+                strikes = sorted({*(db.get("strikes") or []), self.file["id"]})
                 db.put("strikes", strikes)
                 self.log("curatorr", f"The new file wasn't right, the original is untouched: {'; '.join(wrong)}", "error")
-                if strikes >= 2:
+                if len(strikes) >= 2:
                     db.put("settings", {**db.get("settings", {}), "paused": "Two new files in a row weren't right. Nothing was replaced."})
-                raise Ask(f"new file not right: {wrong[0]}", ["retry", "fine"])
-            db.put("strikes", 0)
+                raise Ask(f"the new file wasn't right, the old one is kept: {wrong[0]}", ["retry", "fine"], key="newfile")
+            db.put("strikes", [])
             self.swap(tmp, final)
         except tools.ToolError as e:
             if e.damaged:
-                self.memo.pop("health", None)
-                self.broken(str(e))
+                self.unreadable()
             raise
         finally:
             for t in (tmp, video):
@@ -938,7 +972,7 @@ class Visit:
                  changes=[{k: x.get(k) for k in ("field", "now", "want")} for x in meta["fixes"]])
         db.put("saved", db.get("saved", 0) + max(0, saved))
         if str(final) != self.path:
-            self.memo["container_changed"] = str(src)
+            self.new_container = True
             self.path = str(final)
         self.f = F.read(self.path)
         self.memo["health"] = self.stamp()
@@ -950,7 +984,7 @@ class Visit:
         # ffprobe and mkvmerge number tracks the same way in MKV; for MP4 they don't, so ask mkvmerge by order within each kind
         ids = {"audio": [], "subtitles": [], "video": []}
         for t in tools.identify(self.path)["tracks"]:
-            ids[t["type"]].append(t["id"])
+            ids.setdefault(t["type"], []).append(t["id"])
         if len(ids["audio"]) != len(f["audio"]):
             raise Ask("mkvmerge and ffprobe don't see the same audio tracks")
         sub_ids = dict(zip([t["index"] for t in f["subtitles"]], ids["subtitles"])) if len(ids["subtitles"]) == len(f["subtitles"]) else None
@@ -958,7 +992,7 @@ class Visit:
         left = [t["index"] for t in f["subtitles"] if t["index"] not in plan["drop_subs"]]
         if left and sub_ids is None:
             raise Ask("mkvmerge and ffprobe don't see the same subtitle tracks")
-        cmd = ["mkvmerge", "-o", out, "--no-global-tags"]
+        cmd = ["mkvmerge", "-o", out, "--no-global-tags", "--no-track-tags"]       # mkvmerge writes the sizes per track itself
         cmd += ["--audio-tracks", ",".join(map(str, keep_audio))] if keep_audio else ["--no-audio"]
         cmd += ["--subtitle-tracks", ",".join(str(sub_ids[i]) for i in left)] if left else ["--no-subtitles"]
         if not plan["keep_attachments"]:
@@ -1011,11 +1045,18 @@ class Visit:
         self.step("telling the other programs")
         arr, bz, mux, plex = clients.arr_for(self.kind), clients.client("bazarr"), clients.client("muxarr"), clients.client("plex")
         beside = self.listing()
+        if arr and self.changed_video and self.kind != "movie" and not self.new_container:
+            # Sonarr can only read a whole series again. Once, when its last episode for now is done; see loop.close_series
+            due = db.get("series_due", {})
+            due[str(self.title["id"])] = sorted({*due.get(str(self.title["id"]), []), self.file["id"]})
+            db.put("series_due", due)
+            arr = mux = None
         if arr and self.changed_video:
             intake.after_change(self, arr, beside)
         if arr and self.changed_video and self.s["rename_after"]:
             try:
-                intake.rename(self, arr)
+                intake.rename(arr, self.kind, self.title["arr_id"], [self.file])
+                self.path = paths.local(self.file["path"], self.kind)
             except clients.Problem as e:
                 self.log(arr.name, str(e), "warning")
         if mux and self.changed_video and self.s["muxarr_after"]:
@@ -1086,7 +1127,7 @@ class Visit:
             "audio": not a["drop"] and not a["problem"],
             "subs": {**{x: ok for x, ok in have.items() if ok}, **{x: have.get(x, False) for x in self.need}},
             "clean": not f["subtitles"],
-            "metadata": not [x for x in meta["fixes"] if x["how"] != "cut-only" and x["field"] not in given_up] and not meta["unknown"],
+            "metadata": not [x for x in meta["fixes"] if x["how"] not in ("cut-only", "stream-later") and x["field"] not in given_up] and not meta["unknown"],
             "whole": self.memo.get("health") == self.stamp(),
         }
 

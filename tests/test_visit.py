@@ -161,7 +161,7 @@ def test_audio_without_language_and_without_original(world, go):
     c = movie(world, 3, "Gamma", audio=[("und", "", ""), ("und", "", "")], subs=[("eng", "", EN), ("swe", "", SV)])
     r = go()
     assert facts.read(a)["audio"][0]["language"] == "en" and r["Alpha"]["state"] == "done"
-    assert len(facts.read(b)["audio"]) == 2 and r["Beta"]["state"] == "needs" and "no Japanese audio" in r["Beta"]["reason"]
+    assert len(facts.read(b)["audio"]) == 2 and r["Beta"]["state"] == "done" and "no Japanese audio" in r["Beta"]["flags"]      # listed, not asked
     assert len(facts.read(c)["audio"]) == 2 and r["Gamma"]["state"] == "needs"
 
 
@@ -217,6 +217,7 @@ def test_preview_changes_nothing(world, go):
     before = p.read_bytes()
     r = go()["Alpha"]
     assert r["state"] == "planned" and p.read_bytes() == before and beside(p) == ["Alpha (2001).de.srt"]
+    assert db.one("SELECT note FROM vault")["note"] == "Alpha (2001).de.srt"        # the only thing it does: a copy in its own archive
     plan = " | ".join(x["what"] for x in json.loads(r["plan"]))
     assert "Remove audio: German" in plan and "Swedish: get one through Bazarr" in plan and "title" in plan
     assert not [c for c in world.calls if c[1] != "GET"]
@@ -265,6 +266,8 @@ def test_series(world, go):
     go()
     assert {r["state"] for r in db.q("SELECT state FROM file")} == {"done"}, errors()
     assert facts.read(files[1])["title"] == "Show - S01E02 - Part 2" and facts.read(files[1])["subtitles"] == []
+    assert [x["name"] for x in world.searches] == ["RescanSeries"]             # once for both
+    assert len(world.conversions) == 2
 
 
 def test_replaced_file_gets_its_swedish_back(world, go):
@@ -394,3 +397,113 @@ def test_one_for_real_while_the_rest_is_in_preview(world, go):
     go()
     loop._task("visit", (db.one("SELECT f.id FROM file f JOIN title t ON t.id=f.title_id WHERE t.name='Alpha'")["id"], True))
     assert not facts.read(a)["subtitles"] and len(facts.read(b)["subtitles"]) == 2
+
+
+def hole(p, at=0.5, size=300_000):
+    """A few seconds of nonsense in the middle, where a disk or a download went wrong."""
+    data = bytearray(p.read_bytes())
+    i = int(len(data) * at)
+    data[i:i + size] = os.urandom(size)
+    p.write_bytes(data)
+
+
+def test_a_small_damage_is_no_reason_to_throw_a_film_away(world, go):
+    p = movie(world, 1, "Alpha", audio=[("eng", "", ""), ("ger", "", "")], subs=[("eng", "", EN), ("swe", "", SV)])
+    hole(p)
+    was = p.read_bytes()
+    world.releases = [{"title": "Alpha.2001.OTHER", "rejections": []}]
+    r = go()["Alpha"]
+    assert r["state"] == "needs" and "small part" in r["reason"], r["reason"]
+    assert p.read_bytes() == was and not world.deleted and not world.failed
+    from curatorr import web
+    web.act(r["id"], "fine", now=False)
+    r = go()["Alpha"]
+    assert not world.deleted and len(facts.read(p)["audio"]) == 2 and r["state"] != "needs", r["reason"]      # left as it is, and not asked again
+
+
+def test_fine_says_yes_to_one_thing_only(world, go):
+    from curatorr import web
+    p = movie(world, 1, "Alpha")
+    p.with_suffix(".en.srt").write_text(make.srt(EN), encoding="utf-8")
+    p.with_suffix(".sv.srt").write_text(make.srt(make.cues(T, "sv", loose=True, shift=6)), encoding="utf-8")
+    r = go()["Alpha"]
+    web.act(r["id"], "fine", now=False)
+    r = go()["Alpha"]
+    assert r["state"] == "done" and json.loads(r["memo"])["accepted"] == ["follow"]
+    data = p.read_bytes()
+    p.write_bytes(data[:len(data) // 2])
+    db.run("UPDATE file SET state='queued', next_at=0")
+    assert go()["Alpha"]["reason"].startswith("broken")
+
+
+def test_a_poor_file_stays_until_the_other_one_is_here(world, go):
+    from curatorr import loop
+    p = movie(world, 1, "Alpha", lang="Japanese", audio=[("eng", "", "")], subs=[("eng", "", EN), ("swe", "", SV)])
+    world.releases = [{"title": "Alpha.2001.JPN-X", "guid": "g", "indexerId": 4, "releaseWeight": 1, "rejections": ["Existing file on disk meets quality cutoff: x"]}]
+    r = go()["Alpha"]
+    assert "no Japanese audio" in r["flags"]
+    loop._task("replace", (r["id"], json.loads(r["flags"])[0]["text"]))
+    assert world.grabbed == [{"guid": "g", "indexerId": 4}] and p.exists() and not world.deleted and not world.failed
+    world.queue = [{"movieId": 1, "title": "Alpha.2001.JPN-X", "status": "downloading", "trackedDownloadState": "downloading"}]
+    loop.watch_downloads()
+    assert p.exists()
+    world.queue[0].update(status="completed", trackedDownloadState="importBlocked")
+    loop.watch_downloads()
+    assert not p.exists() and world.deleted and db.get("swaps_due") == []
+
+
+def test_stop_doesnt_start_the_same_file_again(world, go, monkeypatch):
+    from curatorr import intake, loop, tools
+    movie(world, 1, "Alpha", subs=[("eng", "", EN), ("swe", "", SV)])
+    intake.sync()
+    tools.stop()
+    loop.visit(loop.pick())
+    tools.clear_stop()
+    assert db.one("SELECT state FROM file")["state"] == "queued" and loop.pick() is None
+
+
+def test_overview_before_any_disk_is_touched(world):
+    from curatorr import intake
+    p = movie(world, 1, "Alpha", ext="mp4")
+    p.with_suffix(".sv.srt").write_text(make.srt(SV), encoding="utf-8")
+    world.movies[1]["movieFile"]["mediaInfo"] = {"audioLanguages": "eng/ger", "subtitles": "eng", "resolution": "1280x720", "videoCodec": "x264"}
+    intake.sync()
+    g = json.loads(db.one("SELECT goal FROM file")["goal"])
+    assert g == {"guess": True, "mkv": False, "audio": False, "clean": False, "subs": {"sv": True, "en": False}}
+
+
+def test_a_library_that_isnt_chosen_is_left_alone(world, go, monkeypatch):
+    from curatorr import clients
+    p = movie(world, 1, "Alpha", subs=[("eng", "", EN), ("swe", "", SV)])
+    root = str(world.root)
+    monkeypatch.setattr(clients.Plex, "sections", lambda self: [
+        {"key": "1", "type": "movie", "title": "Films", "Location": [{"path": "/x/films"}]}, {"key": "2", "type": "movie", "title": "Other", "Location": [{"path": root}]}])
+    settings.save({"plex_libraries": ["1"]})
+    from curatorr import intake
+    intake.sync()
+    intake.plex_choice()
+    assert db.one("SELECT ignored FROM file")["ignored"] == 2
+    go()
+    assert len(facts.read(p)["subtitles"]) == 2
+
+
+def test_bazarr_finding_the_missing_one_wakes_the_file(world, go):
+    from curatorr import loop
+    settings.save({"translate": "off"})
+    p = movie(world, 1, "Alpha", subs=[("eng", "", EN)])
+    assert go()["Alpha"]["state"] == "waiting"
+    loop.watch_bazarr()
+    p.with_suffix(".sv.srt").write_text(make.srt(SV), encoding="utf-8")
+    world.bz_history.append({"radarrId": 1, "parsed_timestamp": "12/24/26 03:00:00", "subs_id": "x", "language": {"code2": "sv"}})
+    loop.watch_bazarr()
+    assert go()["Alpha"]["state"] == "done"
+
+
+def test_keep_waiting_isnt_asked_again(world, go):
+    from curatorr import web
+    movie(world, 1, "Alpha", subs=[("eng", "", EN)])
+    r = go()["Alpha"]
+    assert r["state"] == "needs"
+    web.act(r["id"], "wait")
+    db.run("UPDATE file SET next_at=0")
+    assert go()["Alpha"]["state"] == "waiting"

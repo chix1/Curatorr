@@ -148,3 +148,36 @@ def test_only_radarrs_own_reasons_count():
                         {"title": "Old.Release-GRP", "rejections": []},
                         {"title": "C", "rejections": ["Release is blocklisted"]}], "Old Release-GRP.mkv")
     assert [x["title"] for x in r] == ["A"]
+
+
+def test_check_cut_isnt_fooled_by_what_was_removed():
+    """Thirty picture subtitles are a gigabyte, and a commentary may run longer than the film. Neither is a fault."""
+    v = dict(hdr="SDR", length=6000)
+    a = facts([track(1, "en", length=6000), track(2, "en", commentary=True, length=6030)], [{**sub(i, "xx", text=False), "bytes": 40_000_000} for i in range(3, 33)], **v)
+    a.update(size=5_000_000_000, duration=6030)
+    b = {**facts([track(1, "en", length=6000)], **v), "size": 3_750_000_000, "duration": 6000}
+    plan = {"drop_audio": [2], "drop_subs": list(range(3, 33))}
+    assert rules.check_cut(a, b, plan) == []
+    assert rules.check_cut(a, {**b, "duration": 5900}, plan) and rules.check_cut(a, {**b, "size": 3_000_000_000}, plan)
+
+
+def test_sdr_alone_is_no_reason_to_rewrite():
+    head = {"transfer": 1, "primaries": 1, "matrix": 1, "max_cll": None, "max_luminance": None}
+    title, file = {"kind": "movie", "name": "x", "year": None, "tmdb": None, "imdb": None}, {"arr": {}}
+    how = lambda f, **s: {x["how"] for x in rules.metadata(f, title, file, {**S, **s})["fixes"]}  # noqa: E731
+    sdr = facts([track(1, "en")], bits=8, header=head)
+    assert how(sdr) == {"stream-later"} and how(sdr, colour_rewrite=True) == {"stream"}
+    hdr = facts([track(1, "en")], mastering={"max_luminance": 1000}, header={**head, "transfer": 16, "primaries": 9, "matrix": 9, "max_luminance": 1000})
+    assert how(hdr) == {"stream"}
+
+
+def test_names_that_say_nothing():
+    for x in ("Encoded by somebody", "www.example.com", "Film.2001.1080p.x265-GRP", "grp@site"):
+        assert rules.JUNK.search(x), x
+    for x in ("English", "DTS-HD MA 5.1", "Surround 5.1", "Director's Commentary", "English (Atmos)"):
+        assert not rules.JUNK.search(x), x
+
+
+def test_tba_isnt_a_name():
+    f = {"season": 1, "episodes": [2], "ep_title": "TBA"}
+    assert rules.file_title({"kind": "show", "name": "Show"}, f) == "Show - S01E02"

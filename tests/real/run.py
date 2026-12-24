@@ -75,6 +75,7 @@ def media():
     t2 = make.timeline(30, seed=4)
     e = LAB / "data/tv/Pioneer One/Season 01/Pioneer One - S01E01.mkv"
     make.film(e, 30, audio=[("eng", "", ""), ("eng", "Commentary", "comment")], subs=[("eng", "", make.cues(t2, "en")), ("swe", "", make.cues(t2, "sv", loose=True))])
+    make.film(e.with_name("Pioneer One - S01E02.mkv"), 30, subs=[("eng", "", make.cues(t2, "en", sdh=True), "hearing_impaired"), ("swe", "", make.cues(t2, "sv", loose=True))])
     for x in LAB.glob("data/**/base-*.mkv"):
         x.unlink()
     return m, e, en
@@ -163,11 +164,11 @@ def main():
     def settled():
         rows = cur("files")["rows"]
         busy = [r for r in rows if r["state"] == "queued"] or cur("overview")["now"]
-        return rows if len(rows) == 2 and not busy else None
-    rows = until("Curatorr has been through both files", settled, 900)
+        return rows if len(rows) == 3 and not busy else None
+    rows = until("Curatorr has been through every file", settled, 900)
     for e in reversed(cur("events")["rows"]):
         print("    ", e["level"][:7].ljust(8), e["program"].ljust(11), (e["name"] or "")[:14].ljust(15), e["text"])
-    assert [r["state"] for r in rows] == ["done", "done"], [(r["name"], r["state"], r["reason"]) for r in rows]
+    assert {r["state"] for r in rows} == {"done"}, [(r["name"], r["state"], r["reason"]) for r in rows]
 
     new = film.with_name(f"{MOVIE} Bluray-720p.mkv")           # renamed by Radarr, by Radarr's own format
     f = facts.read(new)
@@ -180,14 +181,18 @@ def main():
     m = arr(7878, "GET", f"movie/{movie['id']}")
     assert m["monitored"] and m["movieFile"]["releaseGroup"] == "LABGROUP" and m["movieFile"]["quality"]["quality"]["name"] == "Bluray-720p", m["movieFile"]
     assert m["movieFile"]["sceneName"].endswith("LABGROUP") and m["movieFile"]["path"].endswith(".mkv")
-    e = facts.read(next(episode.parents[1].rglob("*.mkv")))
+    first, second = sorted(episode.parents[1].rglob("*.mkv"))
+    assert len(list(second.parent.glob("*S01E02*.srt"))) == 2 and not facts.read(second)["subtitles"]
+    texts = [x["text"] for x in cur("events")["rows"]]
+    assert len([x for x in texts if x.startswith("Sonarr read the series again after 2")]) == 1, texts      # once for both
+    e = facts.read(first)
     assert e["title"].startswith("Pioneer One - S01E01") and len(e["audio"]) == 1 and not e["subtitles"], (e["title"], e["audio"])
 
     def muxarr_done():
         c = http.get("http://127.0.0.1:8183/api/conversions", headers={"X-Api-Key": KEY}).json()["items"]
-        return len([x for x in c if x["state"] == "Completed"]) >= 2 and c
-    until("Muxarr took both from Curatorr", muxarr_done, 240)
-    until("Curatorr noticed", lambda: len([x for x in cur("events?program=muxarr")["rows"] if "completed" in x["text"]]) >= 2, 200)
+        return len([x for x in c if x["state"] == "Completed"]) >= 3 and c
+    until("Muxarr took all three from Curatorr", muxarr_done, 240)
+    until("Curatorr noticed", lambda: len([x for x in cur("events?program=muxarr")["rows"] if "completed" in x["text"]]) >= 3, 200)
     f = facts.read(new)
     assert f["title"] == MOVIE and f["audio"][0]["name"], f["audio"]
     assert sorted(x.name for x in new.parent.iterdir()) == beside
