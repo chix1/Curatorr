@@ -74,7 +74,7 @@ async function overview() {
       const p = n / of * 100;
       return `<a class="goal" href="/library?missing=${k}"><span>${t}</span><span class="bar"><i style="width:${p}%"></i></span><span class="dim num">${of - n ? nf.format(of - n) + ' left' : ''}</span><span class="num">${p === 100 ? 100 : Math.floor(p)}%</span></a>`;
     }).join('') : '<p class="dim">Nothing is known yet.</p>'}${o.guessed ? `<p class="faint small" style="margin-top:.8rem">${nf.format(o.guessed)} files are counted by what Radarr, Sonarr and Bazarr say, until they have been read.</p>` : ''}</section>
-    <div class="side"><section class="panel"><h2>Waiting for</h2>${o.waiting.length ? `<dl>${o.waiting.map(w => `<dt class="num">${nf.format(w.n)}</dt><dd>${esc(cap(w.reason))}</dd>`).join('')}</dl>` : '<p class="dim">Nothing.</p>'}</section>
+    <div class="side"><section class="panel"><h2>Waiting for</h2>${o.waiting.length ? `<dl>${o.waiting.map(w => `<dt class="num">${nf.format(w.n)}</dt><dd>${esc(cap(w.reason))}</dd>`).join('')}</dl>` : '<p class="dim">Nothing.</p>'}${o.translating ? `<p class="dim small" style="margin-top:.7rem">Lingarr: <a href="/file/${o.translating.file_id}">${esc(o.translating.title)}</a>, part ${o.translating.part} of ${o.translating.parts}</p>` : ''}</section>
     <section class="panel"><h2>Kept and saved</h2><dl><dt class="num">${nf.format(o.archive)}</dt><dd>subtitles in the archive</dd><dt class="num">${size(o.saved) || '0 GB'}</dt><dd>less on the disks</dd>
       ${o.match.ok ? `<dt class="num">${nf.format(o.match.ok)}</dt><dd>titles match in Plex</dd>` : ''}${o.only_plex ? `<dt class="num">${nf.format(o.only_plex)}</dt><dd>only in Plex, left alone</dd>` : ''}</dl></section></div>
   </div>
@@ -223,7 +223,7 @@ const RULES = [
     ['remove_surplus', 'Remove extra subtitle files', 'SDH, forced, doubles and other languages'], ['ads', 'Remove ads', 'With subcleaner'],
     ['lower_score', 'Try below Bazarr’s limit', 'Kept only if its timing is proved by the subtitle inside the file'], ['lower_by', 'How many points below', '', 'num', 5, 60],
     ['bazarr_wait_days', 'Days Bazarr gets first', '', 'num', 0, 60], ['searches_per_day', 'Searches per day at most', '', 'num', 0, 1000],
-    ['translate', 'Translate when nothing is found', 'With the translator chosen in Bazarr', {off: 'Never', ask: 'Ask me', auto: 'Always'}]]],
+    ['translate', 'Translate when nothing is found', 'By Lingarr, with the AI chosen there', {off: 'Never', ask: 'Ask me', auto: 'Always'}], ['translations_per_day', 'Translations per day at most', 'When set to always', 'num', 1, 500]]],
   ['Sound', [['audio_original_only', 'Only the original language', 'Dubs, commentary and descriptions go, once the original is certain']]],
   ['Metadata', [
     ['to_mkv', 'Everything in MKV'], ['write_title', 'Title', 'Film (year), or Series - S01E02 - Name'], ['write_tags', 'Tags', 'Only year and ids. Everything else is cleared'],
@@ -255,7 +255,7 @@ async function rules() {
 }
 
 // ---- connections
-const CONN = {radarr: ['Radarr', 7878, 'API key'], sonarr: ['Sonarr', 8989, 'API key'], bazarr: ['Bazarr', 6767, 'API key'], muxarr: ['Muxarr', 8183, 'API key'], plex: ['Plex', 32400, 'Token']};
+const CONN = {radarr: ['Radarr', 7878, 'API key'], sonarr: ['Sonarr', 8989, 'API key'], bazarr: ['Bazarr', 6767, 'API key'], muxarr: ['Muxarr', 8183, 'API key'], lingarr: ['Lingarr', 9876, 'API key'], plex: ['Plex', 32400, 'Token']};
 async function connections(first) {
   const d = await api('settings');
   main.innerHTML = `<div class="top"><h1>${first ? 'Connect your programs' : 'Connections'}</h1></div>

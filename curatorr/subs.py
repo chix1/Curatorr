@@ -48,6 +48,13 @@ def read(path) -> list[tuple[float, float, str]]:
         return parse(decode(f.read()))
 
 
+def write(cues) -> str:
+    def ts(x):
+        ms = round(x * 1000)
+        return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+    return "\n".join(f"{i}\n{ts(a)} --> {ts(b)}\n{t}\n" for i, (a, b, t) in enumerate(cues, 1))
+
+
 def only_sound(text: str) -> bool:
     """A cue that holds nothing but a description of a sound, like [door slams] or ♪."""
     left = re.sub(r"\[[^\]]*\]|\([^)]*\)|[♪♫#*\-–\s.:]", "", text, flags=re.S)

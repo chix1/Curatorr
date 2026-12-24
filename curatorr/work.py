@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import clients, db, facts as F, paths, rules, settings, sidecars, subs, tools, vault
+from . import clients, db, facts as F, paths, rules, settings, sidecars, subs, tools, translate, vault
 from .langs import label, norm, same, three
 
 DAY = 86400
@@ -578,7 +578,8 @@ class Visit:
             if cur and cur["problems"] == ["out of sync"] and (got := self.try_sync(lang, cur["path"], "from Bazarr, synced")):
                 return self.tidy(lang, got)
         # 1. an ordinary search, by Bazarr's own rules, at most once a week
-        if self.budget() and not self.was_tried(f"search:{key}", 7 * DAY):
+        said_yes = self.memo.get("translate") == lang         # you were asked because Bazarr had looked already
+        if not said_yes and self.budget() and not self.was_tried(f"search:{key}", 7 * DAY):
             before = self.listing()
             bz.search(self.kind, self.bazarr_id, lang, self.title["arr_id"])
             self.tried(f"search:{key}")
@@ -587,7 +588,7 @@ class Visit:
             if self.wait_new(before) and (got := self.take_downloaded(lang, before, "from Bazarr")):
                 return self.tidy(lang, got)
         # 2. a bit below Bazarr's limit, but only when there is something to prove the timing with
-        if self.s["lower_score"]:
+        if self.s["lower_score"] and not said_yes:
             _, ref = self.reference(lang)
             if ref and self.budget() and not self.was_tried(f"lower:{key}", 7 * DAY):
                 got = self.lower(lang, bz, ref)
@@ -597,10 +598,10 @@ class Visit:
         # 3. translate the approved one
         main = next((l for l, g in self.approved.items() if l != lang and g and not g["problems"]), None)
         if main and self.s["translate"] != "off":
-            if self.s["translate"] == "auto" or self.memo.get("translate") == lang:
-                self.memo.pop("translate", None)
-                if got := self.translate(lang, main):
-                    return self.tidy(lang, got)
+            if not clients.client("lingarr"):
+                raise Later(f"no {name} subtitle yet. Lingarr isn't connected, so it can't be translated", 7 * 24)
+            if self.s["translate"] == "auto" or said_yes:
+                return self.tidy(lang, self.translate(lang, main, said_yes))
             elif self.s["translate"] == "ask" and not self.memo.get("keep_waiting"):
                 raise Ask(f"no {name} subtitle anywhere", ["translate", "wait"])
         raise Later(f"no {name} subtitle yet", 7 * 24)
@@ -677,19 +678,31 @@ class Visit:
         self.touched_subs = True
         return None
 
-    def translate(self, lang, source):
-        bz = clients.client("bazarr")
-        src = self.approved[source]["path"]
-        theirs = self.bazarr_path(src)
-        if not theirs:
-            raise clients.Problem("Bazarr doesn't see the subtitle that should be translated")
-        self.step(f"translating {label(source)} to {label(lang)}")
-        before = self.listing()
-        bz.tool("translate", self.bazarr_kind, self.bazarr_id, lang, theirs, forced="False", hi="False")
-        self.log("bazarr", f"Asked for a translation from {label(source)} to {label(lang)}")
-        if self.wait_new(before, 1800):
-            return self.take_downloaded(lang, before, f"translated from {label(source)}")
-        return None
+    def translate(self, lang, source, said_yes):
+        """Lingarr's work. The first visit orders it, and the one after the answer checks it like any other subtitle."""
+        cues = subs.read(self.approved[source]["path"])
+        key, how = translate.key_of(cues, source, lang), f"translated from {label(source)} by Lingarr"
+        if translate.running(key):
+            raise Later(f"Lingarr is translating to {label(lang)}", 2)
+        if done := translate.finished(key, cues):
+            data = subs.write(done).encode()
+            if got := self.try_text(lang, data, how):
+                vault.put(self.owner, lang, "regular", how, data, source=self.stamp(), note=got["name"])      # it cost something
+                self.memo.pop("translate", None)
+                translate.forget(key)
+                return got
+            translate.forget(key)
+            self.memo.pop("translate", None)
+            raise Ask("the translation from Lingarr isn't usable", ["translate", "wait"])
+        if not said_yes:
+            today = [t for t in db.get("translations", []) if t > time.time() - DAY]
+            if len(today) >= self.s["translations_per_day"]:
+                raise Later(f"no {label(lang)} subtitle yet. Enough translations for today", 24)
+            db.put("translations", [*today, time.time()])
+        title = rules.file_title(self.title, self.file)
+        translate.order(key, self.file["id"], self.kind, self.bazarr_id, title, cues, source, lang, hand=self.force, real=self.auto and self.s["mode"] != "auto")
+        self.log("lingarr", f"Asked for a translation from {label(source)} to {label(lang)}", lines=len(cues))
+        raise Later(f"Lingarr is translating to {label(lang)}", 2)
 
     # tidying the chosen one
 

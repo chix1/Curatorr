@@ -1,4 +1,5 @@
 import os
+import time
 
 import pytest
 
@@ -31,12 +32,22 @@ def world(tmp_path, monkeypatch):
 
 @pytest.fixture
 def go(world):
-    from curatorr import db, intake, loop
+    from curatorr import db, intake, loop, translate
+
+    def answers():
+        """Translations run beside the worker; here they are waited for."""
+        end = time.time() + 20
+        while (translate._known or translate._thread) and time.time() < end:
+            time.sleep(0.01)
+        for t in [t for t in loop._tasks if t[0] == "translated"]:
+            loop._tasks.remove(t)
+            loop._task(*t)
 
     def run(**force):
         intake.sync()
         intake.match_plex()
         for _ in range(60):
+            answers()
             f = loop.pick()
             if not f:
                 break

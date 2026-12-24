@@ -272,6 +272,25 @@ def _task(name, args):
         f = db.one("SELECT * FROM file WHERE id=?", args[:1])
         if f:
             visit(f, force=True, for_real=len(args) > 1)
+    elif name == "translated":
+        fid, hand, real, problem, later = args
+        f = db.one("SELECT * FROM file WHERE id=?", (fid,))
+        if not f or f["state"] not in ("waiting", "needs"):
+            return
+        if problem:
+            db.log("lingarr", problem, "warning", file=f)
+            if later:           # Lingarr is down or its AI is: the yes still counts
+                db.update("file", fid, state="waiting", reason=problem, actions=[], next_at=time.time() + 6 * 3600)
+            else:
+                memo = db.js(f["memo"], {})
+                memo.pop("translate", None)
+                db.update("file", fid, memo=memo, state="needs", reason=f"not translated: {problem}", actions=["translate", "wait"])
+            db.notify("file", fid)
+        elif hand:
+            visit(f, force=True, for_real=real)
+        else:
+            db.update("file", fid, state="queued", reason="the translation is here", actions=[], next_at=0)
+            db.notify("file", fid)
     elif name == "replace":
         fid, why = args
         f = db.one("SELECT * FROM file WHERE id=?", (fid,))

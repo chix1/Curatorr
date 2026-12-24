@@ -23,6 +23,7 @@ class World:
         self.history, self.plex_db, self.next, self.playing, self.muxarr_clears_title = [], {}, 1000, [], False
         self.profile_min = 70
         self.queue, self.grabbed = [], []
+        self.translated, self.lingarr_answer, self.lingarr_options = [], None, {"use_batch_translation": "true"}
         self.renames, self.bz_history, self.renaming, self.bz_general, self.hooks = {}, [], True, {}, []
 
     def add_movie(self, id_, name, year, path, lang="English", tmdb=None, runtime=20, added="2020-01-01T00:00:00Z", **file):
@@ -280,10 +281,6 @@ def serve(world, port=0):
                             rows.append((a, z, t))
                     os.remove(src)
                     Path(sidecars.name_for(video, q["language"])).write_text(make.srt(rows), encoding="utf-8")
-                elif q["action"] == "translate":
-                    pairs = dict(x.split("|") for x in make.PAIRS)
-                    rows = [(a, z, "\n".join(pairs.get(x, x) for x in t.split("\n"))) for a, z, t in subs.read(src)]
-                    Path(sidecars.name_for(video, q["language"])).write_text(make.srt(rows), encoding="utf-8")
                 return None
             return None, 404
 
@@ -297,6 +294,28 @@ def serve(world, port=0):
                     subprocess.run(["mkvpropedit", "-q", f, "--edit", "info", "--delete", "title"], check=True)
                 w.conversions.append({"id": len(w.conversions) + 1, "state": "Completed", "filePath": f, "name": Path(f).stem})
                 return "Accepted"
+            return None, 404
+
+        def lingarr(self, m, p, q, b):
+            w = world
+            if p == "/api/TranslationService":
+                return [{"id": 1, "provider": "localai", "name": "Local AI", "position": 0}]
+            if p == "/api/Setting/multiple/get":
+                return {k: w.lingarr_options.get(k, "false") for k in b}
+            if p == "/api/Translate/content":
+                w.translated.append(b)
+                if w.lingarr_answer == "down":
+                    return {"Error": "the AI doesn't answer"}, 500
+                pairs, out = dict(x.split("|") for x in make.PAIRS), []
+                for x in b["lines"]:
+                    t = x["line"]
+                    for en, sv in pairs.items():
+                        t = t.replace(en, sv)
+                    if w.lingarr_answer:
+                        t = w.lingarr_answer(x["position"], x["line"], t, len(w.translated))
+                    if t is not None:
+                        out.append({"position": x["position"], "line": t})
+                return out
             return None, 404
 
         def plex(self, m, p, q, b):

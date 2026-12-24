@@ -1,5 +1,6 @@
-"""A small torrent world for the real run: an indexer that is made up, and a real qBittorrent that already has the data."""
+"""A small world for the real run: an indexer with made-up releases, and a language model that knows twenty sentences."""
 import hashlib
+import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -8,6 +9,7 @@ from xml.sax.saxutils import escape
 
 PORT = 9117
 OFFERS: list[dict] = []       # {title, path, size, imdb}
+ASKED: list[int] = []         # lines per question to the model
 
 
 def ben(x) -> bytes:
@@ -31,6 +33,26 @@ def torrent(path) -> bytes:
 class Indexer(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def do_POST(self):
+        """The part of OpenAI's API that Lingarr uses."""
+        from tests import make
+        d = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        rows = json.loads(d["messages"][-1]["content"])
+        ASKED.append(len(rows))
+        out = []
+        for r in rows:
+            r = {k.lower(): v for k, v in r.items()}
+            for en, sv in (x.split("|") for x in make.PAIRS):
+                r["line"] = r["line"].replace(en, sv)
+            out.append({"position": r["position"], "line": r["line"]})
+        body = json.dumps({"id": "1", "object": "chat.completion", "created": 1, "model": "lab", "choices": [
+            {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": json.dumps({"translations": out})}}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_GET(self):
         u, q = urlparse(self.path), {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}

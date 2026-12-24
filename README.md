@@ -7,7 +7,8 @@ Curatorr doesn't do the work the other programs do well. It decides *when*, chec
 
 | Program | Does |
 |---|---|
-| **Bazarr** | Finds subtitles, takes sound descriptions out, translates |
+| **Bazarr** | Finds subtitles, takes sound descriptions out |
+| **Lingarr** | Translates what can't be found, with the AI you choose there |
 | **Muxarr** | Removes other languages on import, cleans track names |
 | **Radarr / Sonarr** | Says what each file is, blocks bad releases, gets new ones, renames |
 | **Plex** | Gets its matches corrected, reads changed files again |
@@ -29,7 +30,7 @@ docker run -d --name curatorr -p 8622:8622 \
 Give it the same media folder as Radarr and Sonarr, with write access. If the path inside is different, Curatorr finds that out.
 On Unraid, use [`unraid/curatorr.xml`](unraid/curatorr.xml).
 
-1. Open `http://server:8622` and connect Radarr, Sonarr, Bazarr, Muxarr and Plex
+1. Open `http://server:8622` and connect Radarr, Sonarr, Bazarr, Muxarr, Plex and Lingarr
 2. Under *Connections*, press *Add to Radarr and Sonarr*, so new files are known at once.
    The same page tells what is set up wrong in the other programs, and where to change it
 3. It starts in **preview**: it reads files and shows what it would do, and changes nothing in the library. Open a film and press *Do this one for real* to try it on that
@@ -38,7 +39,10 @@ On Unraid, use [`unraid/curatorr.xml`](unraid/curatorr.xml).
 **Muxarr:** keep the profile you have, as long as it keeps subtitles in your languages, SDH included. Curatorr takes them out of the file when
 they are safe. Turn off *Clear file title* in Muxarr if you want titles inside the files, and turn on *Skip hardlinked files*.
 
-**Bazarr:** a language profile with your languages. For translation, choose a translator in Bazarr.
+**Bazarr:** a language profile with your languages.
+
+**Lingarr** (optional): add the AI and its key under *Services*, and turn on *Use batch translation*. Curatorr asks before anything is translated, unless
+you set it to always. Leave Lingarr's own *Automation* off, or it translates before Bazarr has looked.
 
 `CURATORR_PASSWORD` puts a password on the page (any user name). Without it, anyone on your network can open it.
 

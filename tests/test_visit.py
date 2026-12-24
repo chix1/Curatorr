@@ -83,6 +83,8 @@ def test_sdh_then_translate_on_request(world, go):
     r = go()["Alpha"]
     assert r["state"] == "done", r["reason"]
     assert facts.read(p)["subtitles"] == [] and subs.language(text(p.with_suffix(".sv.srt")))[0] == "sv"
+    sv, en = text(p.with_suffix(".sv.srt")), text(p.with_suffix(".en.srt"))
+    assert [c[:2] for c in sv] == [c[:2] for c in en]        # the very same times
 
 
 def test_lower_score_is_synced_and_proved(world, go):

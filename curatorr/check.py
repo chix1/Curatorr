@@ -13,7 +13,7 @@ def run() -> list[dict]:
     def add(ok, where, what, fix=""):
         out.append({"ok": ok, "where": where, "what": what, "fix": "" if ok else fix})
 
-    for name, fn in (("Files", files), ("Bazarr", bazarr), ("Radarr", radarr), ("Sonarr", sonarr), ("Muxarr", muxarr), ("Plex", plex)):
+    for name, fn in (("Files", files), ("Bazarr", bazarr), ("Radarr", radarr), ("Sonarr", sonarr), ("Muxarr", muxarr), ("Lingarr", lingarr), ("Plex", plex)):
         try:
             fn(lambda ok, what, fix="", where=name: add(ok, where, what, fix))
         except clients.Problem as e:
@@ -75,9 +75,6 @@ def bazarr(add):
     if shows and ids:
         add(not without, f"Looks for {names} for every series" if not without else f"{len(without)} of {len(shows)} series have no profile with {names}, so nothing is looked for",
             "Bazarr → Series → Mass edit")
-    t = (g.get("translator") or {}).get("translator_type", "google_translate")
-    free = t == "google_translate"
-    add(None, f"Translates with {t.replace('_', ' ')}" + (", which costs nothing" if free else ", which may cost money"))
 
 
 def _arr(add, name, rename):
@@ -111,6 +108,21 @@ def muxarr(add):
     lost = db.one("SELECT count(*) n FROM edit WHERE field='title' AND count>=9")["n"]
     if lost:
         add(False, f"Clears the title Curatorr writes ({lost} files)", "Muxarr → Profiles: turn off Clear file title")
+
+
+def lingarr(add):
+    x = clients.client("lingarr")
+    if not x:
+        return add(None, "Isn't connected. What Bazarr can't find isn't translated")
+    names = x.services()
+    add(bool(names), f"Translates with {', then '.join(names)}" if names else "Has no translator", "Lingarr → Settings → Services")
+    o = x.options("use_batch_translation", "automation_enabled")
+    batch = o.get("use_batch_translation") == "true"
+    add(batch, "Translates many lines together" if batch else "Translates one line at a time, which is slower, dearer and worse with an AI",
+        "Lingarr → Settings → Services → Translation Request: turn on Use batch translation")
+    alone = o.get("automation_enabled") == "true"
+    add(not alone, "Leaves it to Curatorr what is translated" if not alone else "Also translates on its own, before Bazarr has had its chance",
+        "Lingarr → Settings → Automation: turn it off")
 
 
 def plex(add):

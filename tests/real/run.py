@@ -124,7 +124,6 @@ def torrents(folder):
         "WebUI\\HostHeaderValidation=false\nWebUI\\CSRFProtection=false\n")
     up("qbittorrent", "lscr.io/linuxserver/qbittorrent:latest", 8080, env=["WEBUI_PORT=8080"])
     until("qBittorrent is up", lambda: http.get("http://127.0.0.1:8080/api/v2/app/version").status_code == 200)
-    lab.serve()
     offer(folder, "ONE")
 
     def add(what, impl, **values):
@@ -161,6 +160,9 @@ def torrents(folder):
     assert two.read_bytes() == before and os.stat(two).st_nlink == 2, "a seeding file was touched"
     print("     seeding:", row()["state"], "-", row()["reason"])
 
+    paid = translated(row, here)
+    assert two.read_bytes() == before and os.stat(two).st_nlink == 2, "a seeding file was touched"
+
     offer(folder, "THREE")
     cur(f"file/{row()['id']}/replace", {})
     until("Another copy is on its way, and the old one still here", lambda: "another copy" in (row().get("reason") or "") and here.exists(), 120)
@@ -168,7 +170,43 @@ def torrents(folder):
     assert two.exists() and two.read_bytes() == before
     texts = [e["text"] for e in cur("events?q=His Girl")["rows"]]
     assert any("made room for it" in x for x in texts), texts
+    until("The translation followed along to the new file, without a new one", lambda: list(here.parent.glob("*.sv.srt")) and row().get("state") in ("done", "seeding"), 300)
+    assert len(lab.ASKED) == paid, (paid, lab.ASKED)
     assert first["id"] != has("THREE")["id"] and arr(7878, "GET", f"movie/{m['id']}")["monitored"]
+
+
+def lingarr():
+    """Lingarr with a model of our own behind it."""
+    up("lingarr", "ghcr.io/lingarr-translate/lingarr:latest", 9876, "/app/config", env=[
+        "ASPNETCORE_URLS=http://+:9876", "DB_CONNECTION=sqlite", "SERVICE_TYPE=localai", f"LOCAL_AI_ENDPOINT=http://host.docker.internal:{lab.PORT}/v1/chat/completions", "LOCAL_AI_MODEL=lab", "USE_BATCH_TRANSLATION=true",
+        "RADARR_URL=http://radarr:7878", f"RADARR_API_KEY={KEY}"])
+    api = "http://127.0.0.1:9876/api/"
+    until("Lingarr is up", lambda: http.get(api + "Auth/authenticated").status_code == 200)
+    r = http.post(api + "Auth/onboarding", json={"enableUserAuth": "false"})
+    assert r.status_code == 200, r.text
+    key = http.post(api + "Auth/apikey/generate").json()["apiKey"]
+    r = http.post(api + "Setting", json={"key": "auth_enabled", "value": "true"})
+    assert r.status_code == 200, r.text
+    try:
+        cur("connection/lingarr", {"url": "http://lingarr:9876", "key": "wrong"})
+        raise SystemExit("Lingarr let a wrong key in")
+    except RuntimeError as e:
+        assert "key is wrong" in str(e), e
+    print("     Lingarr:", cur("connection/lingarr", {"url": "http://lingarr:9876", "key": key}))
+    for c in cur("check"):
+        if c["where"] == "Lingarr":
+            print("     check", c["ok"], c["what"])
+
+
+def translated(row, here):
+    cur(f"file/{row()['id']}/translate", {})
+    sv = until("Lingarr translated it to Swedish", lambda: next(iter(here.parent.glob("*.sv.srt")), None), 300)
+    en = next(here.parent.glob("*.en.srt"))
+    a, b = subs.read(sv), subs.read(en)
+    assert subs.language(a)[0] == "sv" and [c[:2] for c in a] == [c[:2] for c in b], "same times, other words"
+    assert lab.ASKED and max(lab.ASKED) <= 250 and sum(lab.ASKED) == len(b), (lab.ASKED, len(b))
+    print("     lines per question:", lab.ASKED)
+    return len(lab.ASKED)
 
 
 def plex():
@@ -223,7 +261,7 @@ def muxarr_profile():
 
 
 def main():
-    for n in ("radarr", "sonarr", "bazarr", "muxarr", "curatorr", "qbittorrent", "plex"):
+    for n in ("radarr", "sonarr", "bazarr", "muxarr", "curatorr", "qbittorrent", "plex", "lingarr"):
         sh("docker", "rm", "-f", n, check=False)
     sh("docker", "network", "create", "lab", check=False)
     shutil.rmtree(LAB, ignore_errors=True)
@@ -330,6 +368,8 @@ def main():
         print("     check", {True: "ok", False: "NO", None: "--"}[c["ok"]], c["where"].ljust(8), c["what"], ("→ " + c["fix"]) if c["fix"] else "")
     print("     status", cur("status"))
     plex()
+    lab.serve()
+    lingarr()
     torrents(folder)
     print("\nEverything is as it should be.")
 

@@ -209,6 +209,43 @@ class Muxarr(Client):
         return self.call("POST", "/api/webhook", params={"apikey": self.key}, json=payload)
 
 
+class Lingarr(Client):
+    name = "lingarr"
+
+    def call(self, method, path, timeout=60, **kw):
+        try:
+            return super().call(method, path, timeout, **kw)
+        except Problem as e:
+            if "key is wrong" in str(e) and not self.key:
+                raise Problem("Lingarr wants its API key, or its first setup isn't finished") from e
+            raise
+
+    def services(self) -> list[str]:
+        """The translators in the order they are tried, by name. Their settings hold keys, and are never asked for."""
+        return [x.get("name") or x.get("provider") for x in self.get("/api/TranslationService")]
+
+    def test(self):
+        names = self.services()
+        return names[0] if names else "connected, no translator yet"
+
+    def options(self, *keys) -> dict:
+        return self.call("POST", "/api/Setting/multiple/get", json=list(keys)) or {}
+
+    def translate(self, kind, arr_id, title, src, dst, lines) -> list[dict]:
+        """Words in, words out. The same question again gives the finished answer, without translating twice."""
+        try:
+            got = self.call("POST", "/api/Translate/content", timeout=3600, json={
+                "arrMediaId": arr_id or 0, "title": title, "sourceLanguage": src, "targetLanguage": dst,
+                "mediaType": "Movie" if kind == "movie" else "Episode", "lines": lines})
+        except Problem as e:
+            if "answered 409" in str(e):
+                raise Problem("Lingarr is still busy with this one since before") from e
+            raise
+        if not isinstance(got, list):
+            raise Problem("Lingarr gave no translation back")
+        return got
+
+
 class Plex(Client):
     name = "plex"
     header = "X-Plex-Token"
@@ -255,7 +292,7 @@ class Plex(Client):
         return {p["file"].rsplit("/", 1)[-1] for r in rows for m in r.get("Media", []) for p in m.get("Part", []) if p.get("file")}
 
 
-KINDS = {"radarr": Radarr, "sonarr": Sonarr, "bazarr": Bazarr, "muxarr": Muxarr, "plex": Plex}
+KINDS = {"radarr": Radarr, "sonarr": Sonarr, "bazarr": Bazarr, "muxarr": Muxarr, "lingarr": Lingarr, "plex": Plex}
 _cache: dict = {}
 
 

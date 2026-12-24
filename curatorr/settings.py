@@ -17,7 +17,8 @@ DEFAULTS = {
     "languages": ["sv", "en"],         # first one is the main language
     "remove_embedded": True, "remove_surplus": True,
     "lower_score": True, "lower_by": 20, "bazarr_wait_days": 2, "searches_per_day": 40,
-    "translate": "ask",                # off | ask | auto
+    "translate": "ask",                # off | ask | auto. By Lingarr
+    "translations_per_day": 10,        # only for auto: what you say yes to yourself isn't counted
     "ads": True,                       # subcleaner
     # audio
     "audio_original_only": True,
@@ -34,7 +35,7 @@ DEFAULTS = {
     # hand-over
     "muxarr_after": True,
 }
-CONNECTIONS = ("radarr", "sonarr", "bazarr", "plex", "muxarr")
+CONNECTIONS = ("radarr", "sonarr", "bazarr", "plex", "muxarr", "lingarr")
 
 
 def all_() -> dict:

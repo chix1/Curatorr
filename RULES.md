@@ -56,9 +56,15 @@ compared. The archive belongs to the film, not to the file, so it survives a rep
 6. Bazarr's own search, at most once a week. Bazarr has the first 2 days to itself
 7. Bazarr's hits up to 20 points below its limit, best first, at most three. Only when there is a subtitle inside the file to prove the
    timing with. Each is synced, checked, and thrown away if it doesn't pass
-8. Translated by Bazarr from the approved one in the other language. Asks first, unless set to always.
+8. Translated by Lingarr from the approved one in the other language. Asks first, unless set to always, and then at most 10 a day.
+   See below.
    *Keep waiting* is remembered, and not asked again
 9. Waits, and tries again in a week, or as soon as Bazarr finds something
+
+**Translation.** Lingarr chooses the AI and holds its key. Only the words are sent, 250 lines at a time, so the times can't change and a long
+film doesn't run out of room in the middle of an answer. Finished parts are kept, also after a restart. A line that came back empty, untranslated or
+with the AI's own words in it is asked for once more. More than 1 % left: the translation isn't used, and you are told. If half of the
+first part fails, the rest is never sent. The result is judged like any other subtitle, and archived.
 
 Ads are pointed out by subcleaner, and only lines that look like an ad or a credit are removed.
 
