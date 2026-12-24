@@ -172,7 +172,7 @@ def torrents(folder):
 
 
 def plex():
-    """Plex without an account, reachable from the lab only. Returns False when it can't get metadata, which isn't Curatorr's fault."""
+    """Plex without an account, reachable from the lab only. It doesn't match by itself then, but it searches when asked."""
     sh("docker", "run", "-d", "--name", "plex", "--network", "lab", "-p", "32400:32400", "-e", "TZ=Etc/UTC", "-e", "ALLOWED_NETWORKS=0.0.0.0/0",
        "-e", f"PLEX_UID={UID}", "-e", f"PLEX_GID={GID}", "-v", f"{LAB}/plex:/config", "-v", f"{LAB}/data:/data", "plexinc/pms-docker:latest")
     h = {"Accept": "application/json", "X-Plex-Client-Identifier": "lab", "X-Plex-Product": "lab"}
@@ -185,19 +185,15 @@ def plex():
     night = until("Plex scanned the films", lambda: next((i for i in items() if "Living Dead" in i["title"]), None), 240)
     key = night["ratingKey"]
     get = lambda: http.get(f"{url}/library/metadata/{key}", headers=h, params={"includeGuids": 1}).json()["MediaContainer"]["Metadata"][0]  # noqa: E731
-    try:
-        until("Plex matched it", lambda: any(g["id"].startswith("tmdb://") for g in get().get("Guid", [])), 90)
-    except SystemExit:
-        m = http.get(f"{url}/library/metadata/{key}/matches", headers=h, params={"manual": 1, "title": "Night of the Living Dead", "year": 1968})
-        print("     Plex says:", get().get("guid"), get().get("Guid"), m.status_code, m.text[:300])
-        print("     Plex gets no metadata here, so correcting a match can't be tried")
-        return
     wrong = next(x for x in http.get(f"{url}/library/metadata/{key}/matches", headers=h, params={"manual": 1, "title": "Night of the Living Dead", "year": 1990}).json()
                  ["MediaContainer"]["SearchResult"] if x.get("year") == 1990)
     http.put(f"{url}/library/metadata/{key}/match", headers=h, params={"guid": wrong["guid"], "name": wrong["name"], "year": 1990})
-    until("Plex has the wrong film", lambda: get().get("year") == 1990, 90)
+    until("Plex has the wrong film", lambda: get().get("year") == 1990 and get().get("Guid"), 120)
     cur("connection/plex", {"url": "http://plex:32400", "key": "x"})
-    until("Curatorr gave Plex the right one", lambda: get().get("year") == 1968 and {"id": "tmdb://10331"} in get()["Guid"], 240)
+    cur("do/sync", {})
+    cur("do/match", {})
+    until("Curatorr gave Plex the right one", lambda: get().get("year") == 1968 and {"id": "tmdb://10331"} in get()["Guid"], 300)
+    print("    ", cur("overview")["match"], [e["text"] for e in cur("events")["rows"] if e["program"] == "plex"][:4])
 
 
 def muxarr_profile():
