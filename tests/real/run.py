@@ -189,7 +189,13 @@ def plex():
     wrong = until("Plex knows another film with the same name", lambda: next((x for x in find()["MediaContainer"].get("SearchResult", []) if x.get("year") == 1990), None), 180)
     http.put(f"{url}/library/metadata/{key}/match", headers=h, params={"guid": wrong["guid"], "name": wrong["name"], "year": 1990})
     until("Plex has the wrong film", lambda: get().get("year") == 1990 and get().get("Guid"), 120)
-    cur("connection/plex", {"url": "http://plex:32400", "key": ""})
+    # without a token Plex only answers when it is called by its address, not by a name
+    ip = sh("docker", "inspect", "-f", "{{.NetworkSettings.Networks.lab.IPAddress}}", "plex").strip()
+    try:
+        cur("connection/plex", {"url": f"http://{ip}:32400", "key": ""})
+    except RuntimeError:
+        print(sh("docker", "exec", "curatorr", "python", "-c", f"import httpx; r=httpx.get('http://{ip}:32400/library/sections'); print(r.status_code, r.text[:300], r.headers)", check=False))
+        raise
     cur("do/sync", {})
     cur("do/match", {})
     until("Curatorr gave Plex the right one", lambda: get().get("year") == 1968 and {"id": "tmdb://10331"} in get()["Guid"], 300)
